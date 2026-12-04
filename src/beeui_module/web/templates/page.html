@@ -1,6 +1,11 @@
 {% extends "base.html" %} {% from
 "components/primitives/catalog_primitives.html" import url_tabs %} {% block
 title %}{{ page_title }} · {{ app_title }}{% endblock %} {% block content %}
+{% if workspace_full_bleed %}
+{% with block = layout_blocks[0], section_index = 0 %}
+  {% include "components/layout_block.html" %}
+{% endwith %}
+{% else %}
 {% include "components/page_header.html" %}
 
 <div class="page-body">
@@ -37,6 +42,7 @@ title %}{{ page_title }} · {{ app_title }}{% endblock %} {% block content %}
           <div class="row row-deck row-cards g-3">
             {% for block in layout_blocks %}
             <div class="{{ block.width_class }}">
+              {% set section_index = loop.index0 %}
               {% include "components/layout_block.html" %}
             </div>
             {% endfor %}
@@ -64,6 +70,7 @@ title %}{{ page_title }} · {{ app_title }}{% endblock %} {% block content %}
       <div class="row row-deck row-cards g-3">
         {% for block in layout_blocks %}
         <div class="{{ block.width_class }}">
+          {% set section_index = loop.index0 %}
           {% include "components/layout_block.html" %}
         </div>
         {% endfor %}
@@ -86,4 +93,7 @@ title %}{{ page_title }} · {{ app_title }}{% endblock %} {% block content %}
     {% endif %}
   </div>
 </div>
+{% endif %}
+{% endblock %}
+{% block scripts %}
 {% endblock %}

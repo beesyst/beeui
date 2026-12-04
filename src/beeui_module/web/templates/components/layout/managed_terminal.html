@@ -1,0 +1,30 @@
+{% set ru = locale == 'ru' %}
+{% set inspector_prefix = 'beeui-terminal-' ~ section_index %}
+<div class="card w-100" data-managed-terminal data-terminal-context='{{ block.context | tojson }}' data-terminal-actions='{{ block.actions | tojson }}' data-terminal-selected="{{ block.selected }}">
+  <div class="card-header d-flex flex-wrap gap-1">
+    {% for session in block.sessions %}<span class="btn-group btn-group-sm"><a class="btn {% if session.id == block.selected %}btn-primary{% else %}btn-outline-secondary{% endif %}" data-terminal-session-link data-terminal-id="{{ session.id }}" href="{{ session.href }}">{{ session.label }}</a><button type="button" class="btn {% if session.id == block.selected %}btn-primary{% else %}btn-outline-secondary{% endif %}" data-terminal-close="{{ session.id }}" aria-label="{{ ('Закрыть ' if ru else 'Close ') ~ session.label }}">×</button></span>{% endfor %}
+    <button type="button"
+            class="btn btn-sm btn-icon btn-outline-primary"
+            data-terminal-create
+            aria-label="{{ 'Новая сессия' if ru else 'New session' }}"
+            title="{{ 'Новая сессия' if ru else 'New session' }}">
+      <i class="ti ti-plus" aria-hidden="true"></i>
+    </button>
+  </div>
+  <div class="card-body bg-dark text-white">
+    <p class="small text-white-50">{{ 'Разрешённые команды: pwd, ls, cat, head, tail, grep, sha256sum' if ru else 'Approved commands: pwd, ls, cat, head, tail, grep, sha256sum' }}</p>
+    <div data-terminal-display hidden aria-label="{{ 'Вывод терминала' if ru else 'Terminal output' }}" style="max-width: 100%; overflow: hidden"></div>
+    <div class="vstack gap-2" aria-live="polite" data-terminal-history-list>
+      {% for item in block.history %}
+      <div data-terminal-history="{{ item.command }}"><div><code class="text-white">/case $ {{ item.command }}</code> <span class="badge bg-secondary text-white">{{ item.status }}{% if item.exit_code is not none %} · {{ item.exit_code }}{% endif %}</span> <button type="button" class="btn btn-sm btn-ghost-light" data-terminal-inspect="{{ item.inspector_href }}" data-inspection-id="{{ item.inspector_id }}">{{ 'Инспектор' if ru else 'Inspector' }}</button></div>{% if item.stdout %}<pre class="text-white mb-0 text-wrap">{{ item.stdout }}</pre>{% endif %}{% if item.stderr %}<pre class="text-danger mb-0 text-wrap">{{ item.stderr }}</pre>{% endif %}</div>
+      {% endfor %}
+    </div>
+    {% if block.selected and not (block.sessions | selectattr('id', 'equalto', block.selected) | first).closed %}
+    <form class="d-flex gap-2 mt-3" data-terminal-form><label class="visually-hidden" for="{{ inspector_prefix }}-input">{{ 'Команда' if ru else 'Command' }}</label><span class="pt-2 text-nowrap">/case $</span><input class="form-control bg-dark text-white" style="min-width: 0" id="{{ inspector_prefix }}-input" name="command" maxlength="1024" autocomplete="off" required><button class="btn btn-primary" type="submit">{{ 'Выполнить' if ru else 'Run' }}</button></form>
+    {% endif %}
+    <p class="text-warning mt-2 mb-0" data-terminal-error role="status" hidden></p>
+  </div>
+  {% set inspector_label = 'Инспектор' if ru else 'Inspector' %}
+  {% set close_label = 'Закрыть' if ru else 'Close' %}
+  {% include "components/execution_inspector.html" %}
+</div>

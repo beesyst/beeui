@@ -836,7 +836,6 @@ def test_mounted_detail_links_use_effective_prefix_once() -> None:
     from fastapi.templating import Jinja2Templates
 
     from beeui_module.pages.detail import render_beeui_detail_page
-    from beeui_module.pages.locale import translate
     from beeui_module.web.app import _resolve_templates_dir, create_beeui_app
 
     ui_config = load_beeui_config(settings_path().parent / "schema.yml")
@@ -880,3 +879,201 @@ def test_mounted_detail_links_use_effective_prefix_once() -> None:
     assert "invalid.example" not in response.text
     assert not re.search(r'<a[^>]+href="[^"]+"[^>]*>\s*Unsafe\s*</a>', response.text)
     assert "/ui/ui/" not in response.text
+
+
+def test_mounted_research_sections_render_graph_and_copy_only_approved_logs():
+    from fastapi import FastAPI
+    from fastapi.templating import Jinja2Templates
+
+    from beeui_module.pages.detail import render_beeui_detail_page
+    from beeui_module.web.app import _resolve_templates_dir
+
+    ui_config = load_beeui_config(settings_path().parent / "schema.yml")
+    child = create_beeui_app(ui_config=ui_config)
+    templates = Jinja2Templates(directory=str(_resolve_templates_dir()))
+
+    @child.get("/research")
+    async def research(request: Request):
+        return render_beeui_detail_page(
+            request,
+            {
+                "title": "Research",
+                "sections": [
+                    {
+                        "kind": "investigation_graph",
+                        "canvas_key": "a" * 64,
+                        "nodes": [
+                            {"id": "run:one", "kind": "group", "label": "<saved>"},
+                            {
+                                "id": "execution:one",
+                                "kind": "execution",
+                                "label": "Check",
+                                "href": "/evidence",
+                                "inspector_href": "/inspect?q=one%3Atwo&lang=ru",
+                                "inspector_id": "execution-one",
+                                "status": "Completed",
+                                "outcome": "<Review>",
+                            },
+                            {
+                                "id": "execution:two",
+                                "kind": "execution",
+                                "label": "Check",
+                            },
+                            {"id": "action:one", "kind": "action", "label": "Task"},
+                        ],
+                        "edges": [
+                            {
+                                "id": "edge:one",
+                                "source": "run:one",
+                                "target": "execution:one",
+                                "label": "Recorded",
+                            },
+                        ],
+                    },
+                    {
+                        "kind": "technical_logs",
+                        "entries": [
+                            {
+                                "timestamp": "2026-11-20T01:02:03Z",
+                                "level": "WARNING",
+                                "source": "<host>",
+                                "message": "<checked>",
+                                "copy": True,
+                                "raw": "private adapter metadata",
+                            },
+                            {
+                                "timestamp": "2026-11-20T01:02:04Z",
+                                "level": "INFO",
+                                "source": "host",
+                                "message": "Display only",
+                            },
+                        ],
+                    },
+                    {"kind": "technical_logs"},
+                    {"kind": "technical_logs", "state": "unavailable"},
+                ],
+            },
+            templates=templates,
+            route_prefix="",
+            ui_config=ui_config,
+            product_title="Test",
+            product_id="test",
+        )
+
+    parent = FastAPI()
+    parent.mount("/ui", child)
+    client = TestClient(parent)
+    response = client.get("/ui/research?lang=ru")
+    assert response.status_code == 200
+    assert 'data-beeui-static-prefix="/ui/static"' in response.text
+    assert 'data-graph-node="execution:one"' in response.text
+    assert f'data-graph-workspace="{"a" * 64}"' in response.text
+    assert len(re.findall(r'data-node-position-key="[0-9a-f]{64}"', response.text)) == 4
+    assert "data-graph-search" in response.text
+    assert 'value="execution"' in response.text
+    assert 'data-graph-node="execution:two"' in response.text
+    assert 'href="/ui/evidence"' in response.text
+    assert 'data-node-inspect="/ui/inspect?q=one%3Atwo&amp;lang=ru"' in response.text
+    assert 'data-node-kind="action"' in response.text
+    assert "data-node-status>Статус · Completed" in response.text
+    assert "data-node-outcome>Результат проверки · &lt;Review&gt;" in response.text
+    assert 'data-inspection-id="execution-one"' in response.text
+    assert "Связи" in response.text
+    assert "&lt;saved&gt;" in response.text
+    assert "&lt;host&gt;" in response.text
+    assert "&lt;checked&gt;" in response.text
+    assert len(re.findall(r"<button [^>]*data-log-copy ", response.text)) == 1
+    assert "private adapter metadata" not in response.text
+    assert "Записи журнала отсутствуют" in response.text
+    assert "Недоступно" in response.text
+    assert client.get("/ui/static/vendor/cytoscape/cytoscape.min.js").status_code == 200
+
+
+def test_research_sections_reject_unsafe_inconsistent_and_oversized_payloads():
+    from beeui_module.pages.detail import normalize_sections
+
+    node = {"id": "one", "kind": "group", "label": "Group"}
+    edge = {"id": "edge", "source": "one", "target": "missing", "label": "Recorded"}
+    graph = {"kind": "investigation_graph", "nodes": [node]}
+    entry = {
+        "timestamp": "2026-11-20T01:02:03Z",
+        "level": "INFO",
+        "source": "Host",
+        "message": "Ready",
+    }
+    logs = {"kind": "technical_logs", "entries": [entry]}
+    invalid = [
+        graph | {"canvas_key": "case:unscoped"},
+        graph | {"edges": [edge]},
+        graph | {"nodes": [node, node]},
+        graph | {"nodes": [node] * 151},
+        graph | {"edges": [edge | {"id": "one", "target": "one"}]},
+        *(
+            graph | {"nodes": [node | {"href": href}]}
+            for href in (
+                "//outside.example",
+                "/%2e%2e/protected",
+                "/%0a",
+                "https://outside.example",
+                "/%invalid",
+                "/%FF",
+            )
+        ),
+        graph | {"nodes": [node | {"kind": {"bad": 1}}]},
+        graph | {"nodes": [node | {"label": "a\x00b"}]},
+        graph
+        | {"nodes": [node | {"inspector_href": "/inspect", "inspector_id": "one"}]},
+        graph
+        | {
+            "nodes": [
+                node
+                | {
+                    "kind": "execution",
+                    "inspector_href": "/inspect?q=%C0%AF",
+                    "inspector_id": "execution-one",
+                }
+            ]
+        },
+        logs | {"entries": [entry | {"timestamp": "2026-02-31T01:02:03Z"}]},
+        logs | {"entries": [entry | {"timestamp": "2026-11-20T01:02:03"}]},
+        logs | {"entries": [entry | {"message": "x" * 1025}]},
+        logs | {"entries": [entry | {"level": ["INFO"]}]},
+        logs | {"entries": [entry] * 65},
+    ]
+    for section in invalid:
+        assert normalize_sections([section]) == [
+            {"kind": section["kind"], "title": "", "state": "rejected"}
+        ]
+    assert normalize_sections([{"kind": []}]) == []
+    assert len(normalize_sections([logs] * 10)) == 8
+
+
+def test_log_inspector_links_are_bound_and_respect_embedded_prefix():
+    from beeui_module.blocks.layout_renderer import render_layout, resolve_layout_links
+    from beeui_module.pages.detail import normalize_sections
+
+    entry = {
+        "timestamp": "2026-11-20T01:02:03Z",
+        "level": "INFO",
+        "source": "Discovery",
+        "message": "Completed",
+        "inspector_href": "/api/inspect?run=1",
+        "inspector_id": "execution-one",
+    }
+    blocks = render_layout([{"type": "technical_logs", "entries": [entry]}])
+    resolve_layout_links(blocks, "/embedded", "/research")
+    assert (
+        blocks[0]["section"]["entries"][0]["inspector_href"]
+        == "/embedded/api/inspect?run=1"
+    )
+    for bad in (
+        entry | {"inspector_href": "https://outside.example/"},
+        entry | {"inspector_id": "invalid/id"},
+        entry | {"inspector_href": None},
+    ):
+        assert (
+            normalize_sections([{"kind": "technical_logs", "entries": [bad]}])[0][
+                "state"
+            ]
+            == "rejected"
+        )

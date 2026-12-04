@@ -1,5 +1,6 @@
 import json
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -66,6 +67,17 @@ def payload():
     }
 
 
+def test_composer_sync_href_requires_internal_url():
+    source = payload()
+    source["composer"]["sync_href"] = "/api/status?case=1"
+    composer = render_chat_workspace(source, "col-12")["composer"]
+    assert composer["sync_href"] == "/api/status?case=1"
+    for unsafe in ("https://foreign.invalid/", "//foreign.invalid/", "/../secret"):
+        source["composer"]["sync_href"] = unsafe
+        with pytest.raises(ValueError):
+            render_chat_workspace(source, "col-12")
+
+
 def test_execution_cards_render_identity_progress_and_safe_inspector():
     source = payload()
     message = {
@@ -125,8 +137,9 @@ def test_execution_cards_render_identity_progress_and_safe_inspector():
     assert 'type="button" data-message-id="run-1" aria-haspopup="dialog"' in html
     assert 'data-bs-title="RUNNING · Inconclusive"' in html
     assert 'aria-label="&lt;img src=x&gt; · RUNNING · Inconclusive"' in html
-    assert html.count("data-execution-status") == 2
-    assert "0.0 с" in html
+    assert "data-execution-status" not in html
+    assert "data-execution-outcome" not in html
+    assert "data-execution-duration hidden" in html
     result["result"]["href"] = "//foreign"
     with pytest.raises(ValueError, match="Invalid workspace link"):
         normalize_messages([result])
@@ -204,6 +217,84 @@ def test_interactive_secret_nonreflection_and_prefix():
     assert "NEVER-REFLECT" not in html and "<script>" not in html
     assert html.index("<textarea") < html.index("ti-plus") < html.index("ti-arrow-up")
     assert "data-chat-action" in html
+
+
+def test_sensitive_composer_is_explicit_and_type_checked():
+    source = payload()
+    assert render_chat_workspace(source, "col-12")["composer"]["sensitive"] is False
+    source["composer"]["sensitive"] = True
+    assert render_chat_workspace(source, "col-12")["composer"]["sensitive"] is True
+    source["composer"]["sensitive"] = "true"
+    with pytest.raises(ValueError, match="Invalid composer sensitivity"):
+        render_chat_workspace(source, "col-12")
+
+
+def test_pending_message_reflects_normal_text_immediately():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert (
+        "pendingBody.textContent = composer.redact_pending && mayCarrySecret(sentMessage)"
+        in javascript
+    )
+    assert '? (labels.pending || "Pending")' in javascript
+    assert ": sentMessage;" in javascript
+
+
+def test_pending_message_hides_possible_secrets():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert "function mayCarrySecret(value)" in javascript
+    assert "credentials?|login|password|пароль|cookie|bearer" in javascript
+
+
+def test_terminal_canvas_controls_restore_chat_submit_after_sync_failure():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert "finally {\n              syncingControls = false;" in javascript
+    assert (
+        "if (!disposed && workspace.isConnected) submit.disabled = composer.disabled;"
+        in javascript
+    )
+
+
+def test_canvas_case_sync_uses_the_outer_workspace_and_matching_controls_url():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'workspace.closest("[data-canvas-workspace]")' in javascript
+    assert "canvasWorkspace.dataset.workspaceCaseId = next.args.case_id;" in javascript
+    assert (
+        'canvasWorkspace.dispatchEvent(new CustomEvent("beeuiworkspacecasechange"));'
+        in javascript
+    )
+    assert 'synchronized.searchParams.get("run_id") === caseId' in javascript
+    assert 'synchronized.searchParams.get("canvas") === "controls"' in javascript
+    assert (
+        'workspace.addEventListener("beeuiworkspacecasechange", caseChanged);'
+        in javascript
+    )
+
+
+def test_result_modal_keeps_large_authorized_detail_bounded_and_extracts_content():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert "var maximum = 1048576;" in javascript
+    assert (
+        'parsed.querySelector(".beeui-detail-sections") || parsed.querySelector(".page-body")'
+        in javascript
+    )
+    assert (
+        'credentials: "same-origin", cache: "no-store", redirect: "error"' in javascript
+    )
 
 
 @pytest.mark.parametrize(

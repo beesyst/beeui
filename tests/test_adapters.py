@@ -23,6 +23,16 @@ from beeui_module.adapters.ids import (
 )
 
 
+def test_invalid_input_adapter_error_has_client_status() -> None:
+    from beeui_module.adapters.envelopes import error_result
+    from beeui_module.api.envelopes import api_envelope_from_adapter
+
+    body, status = api_envelope_from_adapter(
+        error_result("invalid_input", "Invalid input")
+    )
+    assert status == 400 and body["error"]["code"] == "invalid_input"
+
+
 class FakeAdapter(ProductUiAdapterBase):
     def __init__(self) -> None:
         super().__init__(

@@ -17,9 +17,22 @@
     >
       <span class="navbar-toggler-icon" aria-hidden="true"></span>
     </button>
-    <h1 class="navbar-brand navbar-brand-autodark">
-      <a href="{{ route_prefix }}/">{{ logo_text }}</a>
-    </h1>
+    <div class="beeui-sidebar-brand">
+      <h1 class="navbar-brand navbar-brand-autodark">
+        <a href="{{ route_prefix }}/" aria-label="{{ logo_text }}">
+          {{ tabler_icon('apps', 'icon') }}
+          <span class="beeui-sidebar-brand-text">{{ logo_text }}</span>
+        </a>
+      </h1>
+      <button class="btn btn-icon btn-ghost-secondary d-none d-lg-inline-flex"
+              type="button" data-sidebar-fold aria-controls="beeui-sidebar-menu"
+              aria-label="{{ 'Свернуть боковое меню' if locale == 'ru' else 'Collapse sidebar' }}"
+              data-label-fold="{{ 'Свернуть боковое меню' if locale == 'ru' else 'Collapse sidebar' }}"
+              data-label-expand="{{ 'Развернуть боковое меню' if locale == 'ru' else 'Expand sidebar' }}"
+              aria-expanded="{{ 'false' if layout.sidebar_collapsed else 'true' }}">
+        {{ tabler_icon('layout-sidebar', 'icon') }}
+      </button>
+    </div>
     <div class="collapse navbar-collapse" id="beeui-sidebar-menu">
       {% macro render_icon(icon) %}
       <span
@@ -33,6 +46,7 @@
       {% macro render_items(items) %}
       <ul class="navbar-nav pt-lg-3" role="list">
         {% for item in items %}
+        {% if not (workspace_full_bleed and item.path == '/modules' and item.href and not item.disabled) %}
         <li
           class="nav-item{% if item.active %} active{% endif %}{% if item.is_group %} beeui-nav-group{% endif %}"
         >
@@ -56,6 +70,9 @@
           <a
             class="nav-link sidebar__link{% if item.active %} is-active{% endif %}"
             href="{{ item.href }}"
+            aria-label="{{ item.title }}"
+            {% if item.active %}aria-current="page"{% endif %}
+            data-sidebar-tooltip="{{ item.title }}"
           >
             {{ render_icon(item.icon) }}
             <span class="nav-link-title">{{ item.title }}</span>
@@ -70,6 +87,7 @@
           </div>
           {% endif %}
         </li>
+        {% endif %}
         {% endfor %}
       </ul>
       {% endmacro %}
@@ -77,6 +95,9 @@
       {{ render_items(navigation) }}
     </div>
 
+    {% if console_account or workspace_full_bleed %}
+    {% include "components/workspace_account.html" %}
+    {% else %}
     <div class="beeui-theme-toggle" id="beeui-theme-buttons">
       <span class="beeui-theme-toggle-label">{{ translate("theme.label", locale) }}</span>
       <div class="beeui-theme-toggle-group">
@@ -128,5 +149,6 @@
         </button>
       </div>
     </div>
+    {% endif %}
   </div>
 </aside>

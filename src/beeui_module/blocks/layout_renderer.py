@@ -10,8 +10,13 @@ from beeui_module.blocks.chat_workspace import (
     render_chat_workspace,
     resolve_chat_links,
 )
+from beeui_module.blocks.managed_terminal import (
+    render_managed_terminal,
+    resolve_terminal_links,
+)
 from beeui_module.pages.icons import safe_icon_name
 from beeui_module.pages.links import prefix_internal_href, validate_internal_href
+from beeui_module.pages.research import normalize_research_section
 
 _WIDTH_MAP: dict[int, str] = {
     12: "col-12",
@@ -30,6 +35,7 @@ _SIZE_MAP: dict[str, int] = {
 _DEFAULT_WIDTH_CLASS = "col-12"
 _SUPPORTED_BLOCK_TYPES: set[str] = {
     "chat_workspace",
+    "managed_terminal",
     "hero_snapshot",
     "metric_card",
     "kpi_strip",
@@ -45,12 +51,17 @@ _SUPPORTED_BLOCK_TYPES: set[str] = {
     "venue_card",
     "kpi_grid",
     "state_grid",
+    "http_evidence",
+    "graph_navigation",
     "quick_links",
     "run_table",
     "group",
     "data_table",
     "filter_form",
     "leaderboard",
+    "investigation_graph",
+    "technical_logs",
+    "canvas_workspace",
 }
 _RUN_TABLE_COLUMNS: tuple[str, ...] = (
     "Run",
@@ -357,7 +368,7 @@ def _render_block(raw: Any, depth: int = _GROUP_MAX_DEPTH) -> dict[str, Any]:
 
     try:
         renderer = _BLOCK_RENDERERS[block_type]
-        if block_type == "group":
+        if block_type in {"group", "canvas_workspace"}:
             return renderer(raw, width_class, depth=depth)
         return renderer(raw, width_class)
     except Exception:
@@ -1056,12 +1067,71 @@ def _render_state_grid(raw: dict[str, Any], width_class: str) -> dict[str, Any]:
                 "status": _safe_str(item.get("status", "")),
             }
         )
+    header_link = raw.get("header_link")
+    rendered_header_link = None
+    if isinstance(header_link, dict):
+        href = validate_internal_href(header_link.get("href"))
+        if href:
+            rendered_header_link = {
+                "label": _display_value(header_link.get("label")),
+                "href": href,
+                "icon": _safe_str(header_link.get("icon", "external-link")),
+            }
     return {
         "type": "state_grid",
         "width_class": width_class,
         "title": _display_value(raw.get("title")),
         "items": items,
+        "header_link": rendered_header_link,
     }
+
+
+def _render_http_evidence(raw: dict[str, Any], width_class: str) -> dict[str, Any]:
+    identifier = raw.get("id")
+    tabs = raw.get("tabs")
+    if (
+        not isinstance(identifier, str)
+        or re.fullmatch(r"[a-z][a-z0-9-]{0,63}", identifier) is None
+        or not isinstance(tabs, list)
+        or not 1 <= len(tabs) <= 3
+    ):
+        raise ValueError("Invalid HTTP evidence")
+    rendered_tabs = []
+    seen = set()
+    for tab in tabs:
+        tab_id = tab.get("id") if isinstance(tab, dict) else None
+        if (
+            not isinstance(tab_id, str)
+            or re.fullmatch(r"[a-z][a-z0-9-]{0,31}", tab_id) is None
+            or tab_id in seen
+        ):
+            raise ValueError("Invalid HTTP evidence tab")
+        seen.add(tab_id)
+        rendered_tabs.append(
+            {
+                "id": tab_id,
+                "label": _display_value(tab.get("label")),
+                "items": [
+                    {
+                        "label": _display_value(item.get("label")),
+                        "value": _display_value(item.get("value")),
+                    }
+                    for item in _safe_dict_list(tab.get("items"))
+                ],
+            }
+        )
+    return {
+        "type": "http_evidence",
+        "width_class": width_class,
+        "id": identifier,
+        "title": _display_value(raw.get("title")),
+        "tabs": rendered_tabs,
+    }
+
+
+def _render_graph_navigation(raw: dict[str, Any], width_class: str) -> dict[str, Any]:
+    section = normalize_research_section({**raw, "kind": "investigation_graph"})
+    return {"type": "graph_navigation", "width_class": width_class, "section": section}
 
 
 def _render_quick_links(raw: dict[str, Any], width_class: str) -> dict[str, Any]:
@@ -1074,6 +1144,13 @@ def _render_quick_links(raw: dict[str, Any], width_class: str) -> dict[str, Any]
             {
                 "label": _display_value(item.get("label")),
                 "href": href,
+                "inspector_id": item.get("inspector_id")
+                if href
+                and isinstance(item.get("inspector_id"), str)
+                and re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}", item["inspector_id"]
+                )
+                else None,
             }
         )
     return {
@@ -1333,6 +1410,9 @@ def _render_data_table(raw: dict[str, Any], width_class: str) -> dict[str, Any]:
                 "key": key,
                 "label": _safe_str(col.get("label", "")),
                 "cell": cell_type,
+                "actions_align": "start"
+                if cell_type == "actions" and col.get("actions_align") == "start"
+                else "end",
                 "sortable": sortable,
                 "sort_href": sort_href,
                 "sort_active": sort_active,
@@ -2011,8 +2091,177 @@ def _render_filter_form(raw: dict[str, Any], width_class: str) -> dict[str, Any]
     }
 
 
+def _render_research(raw: dict[str, Any], width_class: str) -> dict[str, Any]:
+    section = normalize_research_section({**raw, "kind": raw["type"]})
+    return {"type": raw["type"], "width_class": width_class, "section": section}
+
+
+def _render_canvas_workspace(
+    raw: dict[str, Any], width_class: str, *, depth: int
+) -> dict[str, Any]:
+    canvas = raw.get("canvas")
+    panels_raw = raw.get("panels")
+    if (
+        depth != _GROUP_MAX_DEPTH
+        or not isinstance(canvas, dict)
+        or canvas.get("type") != "investigation_graph"
+        or not isinstance(panels_raw, list)
+        or not 1 <= len(panels_raw) <= 5
+    ):
+        raise ValueError
+    panels = []
+    seen = set()
+    for panel in panels_raw:
+        if not isinstance(panel, dict):
+            raise ValueError
+        panel_id = panel.get("id")
+        label = panel.get("label")
+        icon = safe_icon_name(panel.get("icon"))
+        children = panel.get("children")
+        if (
+            not isinstance(panel_id, str)
+            or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", panel_id)
+            or panel_id in seen
+            or not isinstance(label, str)
+            or not label.strip()
+            or len(label) > 80
+            or not icon
+            or not isinstance(children, list)
+            or not 1 <= len(children) <= 8
+            or any(
+                not isinstance(child, dict)
+                or child.get("type")
+                not in (
+                    "state_grid",
+                    "http_evidence",
+                    "quick_links",
+                    "data_table",
+                    "technical_logs",
+                    "graph_navigation",
+                    "managed_terminal",
+                )
+                for child in children
+            )
+        ):
+            raise ValueError
+        for child in children:
+            if child["type"] == "managed_terminal" and not {
+                "tabs",
+                "selected",
+                "history",
+                "actions",
+                "context",
+            }.issubset(child):
+                raise ValueError
+            if child["type"] == "data_table" and any(
+                column.get("cell", "text") not in ("text", "link", "badge", "status")
+                for column in _safe_dict_list(child.get("columns"))
+            ):
+                raise ValueError
+        seen.add(panel_id)
+        panels.append(
+            {
+                "id": panel_id,
+                "label": label,
+                "icon": icon,
+                "children": [
+                    _render_block(child, depth=depth - 1) for child in children
+                ],
+            }
+        )
+    active_panel = raw.get("active_panel")
+    if active_panel is not None and (
+        not isinstance(active_panel, str) or active_panel not in seen
+    ):
+        raise ValueError
+    case_id = raw.get("case_id")
+    if case_id is not None and (
+        not isinstance(case_id, str)
+        or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", case_id) is None
+    ):
+        raise ValueError
+    chat = raw.get("chat")
+    if chat is not None and (
+        not isinstance(chat, dict) or chat.get("type") != "chat_workspace"
+    ):
+        raise ValueError
+    chat_notice = raw.get("chat_notice", "")
+    if not isinstance(chat_notice, str) or len(chat_notice) > 256:
+        raise ValueError
+    selector = raw.get(
+        "case_selector", {"title": "Select a Case", "new_href": "/", "items": []}
+    )
+    if not isinstance(selector, dict) or not isinstance(selector.get("title"), str):
+        raise ValueError
+    selector_items = _safe_dict_list(selector.get("items"))
+    for item in selector_items:
+        if not isinstance(item.get("id"), str) or not validate_internal_href(
+            item.get("href")
+        ):
+            raise ValueError
+    new_action = selector.get("new_action")
+    if new_action is not None and (
+        not isinstance(new_action, dict)
+        or set(new_action) != {"action_id", "args"}
+        or not isinstance(new_action.get("action_id"), str)
+        or re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", new_action["action_id"])
+        is None
+        or not isinstance(new_action.get("args"), dict)
+        or set(new_action["args"]) != {"nonce"}
+        or not isinstance(new_action["args"].get("nonce"), str)
+        or not 1 <= len(new_action["args"]["nonce"]) <= 1024
+    ):
+        raise ValueError
+    return {
+        "type": "canvas_workspace",
+        "width_class": width_class,
+        "canvas": _render_research(canvas, "col-12"),
+        "panels": panels,
+        "active_panel": active_panel,
+        "case_id": case_id,
+        "chat": render_chat_workspace(chat, "col-12") if chat is not None else None,
+        "chat_notice": chat_notice,
+        "case_selector": {
+            "title": _display_value(selector["title"]),
+            "identity": _display_value(selector.get("identity")),
+            "new_href": validate_internal_href(selector.get("new_href")),
+            "list_href": validate_internal_href(selector.get("list_href")),
+            "status_href": validate_internal_href(selector.get("status_href")),
+            "new_action": new_action,
+            "rename": selector.get("rename")
+            if isinstance(selector.get("rename"), dict)
+            else None,
+            "duplicate": selector.get("duplicate")
+            if isinstance(selector.get("duplicate"), dict)
+            else None,
+            "delete": selector.get("delete")
+            if isinstance(selector.get("delete"), dict)
+            else None,
+            "items": [
+                {
+                    "id": item["id"],
+                    "title": _display_value(item.get("title")),
+                    "href": validate_internal_href(item.get("href")),
+                    "active": item.get("active") is True,
+                    "rename": item.get("rename")
+                    if isinstance(item.get("rename"), dict)
+                    else None,
+                    "delete": item.get("delete")
+                    if isinstance(item.get("delete"), dict)
+                    else None,
+                }
+                for item in selector_items
+            ],
+        },
+    }
+
+
 _BLOCK_RENDERERS: dict[str, Any] = {
+    "investigation_graph": _render_research,
+    "technical_logs": _render_research,
+    "canvas_workspace": _render_canvas_workspace,
     "chat_workspace": render_chat_workspace,
+    "managed_terminal": render_managed_terminal,
     "hero_snapshot": _render_hero_snapshot,
     "metric_card": _render_metric_card,
     "kpi_strip": _render_kpi_strip,
@@ -2029,6 +2278,8 @@ _BLOCK_RENDERERS: dict[str, Any] = {
     "venue_card": _render_venue_card,
     "kpi_grid": _render_kpi_grid,
     "state_grid": _render_state_grid,
+    "http_evidence": _render_http_evidence,
+    "graph_navigation": _render_graph_navigation,
     "quick_links": _render_quick_links,
     "run_table": _render_run_table,
     "group": _render_group,
@@ -2049,6 +2300,29 @@ def resolve_layout_links(
     current_path: str,
 ) -> None:
     for block in blocks:
+        if block.get("type") == "canvas_workspace":
+            selector = block["case_selector"]
+            for item in selector["items"]:
+                item["href"] = prefix_internal_href(route_prefix, item["href"])
+            resolve_layout_links([block["canvas"]], route_prefix, current_path)
+            if block["chat"]:
+                resolve_chat_links(block["chat"], route_prefix)
+            for panel in block["panels"]:
+                resolve_layout_links(panel["children"], route_prefix, current_path)
+            continue
+        if block.get("type") == "investigation_graph":
+            for node in block.get("section", {}).get("nodes", []):
+                for key in ("href", "inspector_href"):
+                    if node.get(key):
+                        node[key] = prefix_internal_href(route_prefix, node[key])
+        if block.get("type") == "technical_logs":
+            for entry in block.get("section", {}).get("entries", []):
+                if entry.get("inspector_href"):
+                    entry["inspector_href"] = prefix_internal_href(
+                        route_prefix, entry["inspector_href"]
+                    )
+        if block.get("type") == "managed_terminal":
+            resolve_terminal_links(block, route_prefix)
         if block.get("type") == "chat_workspace":
             resolve_chat_links(block, route_prefix)
         if block.get("type") == "group":
@@ -2223,6 +2497,10 @@ def layout_has_charts(blocks: list[dict[str, Any]]) -> bool:
 
 def layout_has_date_ranges(blocks: list[dict[str, Any]]) -> bool:
     for block in blocks:
+        if block.get("type") == "canvas_workspace" and any(
+            layout_has_date_ranges(panel["children"]) for panel in block["panels"]
+        ):
+            return True
         if block.get("type") == "filter_form":
             fields = block.get("fields")
             if isinstance(fields, list):

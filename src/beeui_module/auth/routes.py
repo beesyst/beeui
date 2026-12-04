@@ -5,12 +5,16 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
+from beeui_module.auth.csrf import validate_csrf_token
 from beeui_module.auth.dependencies import require_session
+from beeui_module.auth.forms import read_account_form
 from beeui_module.auth.models import SessionData
 from beeui_module.auth.service import AuthService
 from beeui_module.pages.links import effective_external_prefix
-from beeui_module.pages.locale import resolve_locale as _resolve_locale, translate
+from beeui_module.pages.locale import resolve_locale as _resolve_locale
+from beeui_module.pages.locale import translate
 
 
 def register_auth_routes(
@@ -56,6 +60,8 @@ def register_auth_routes(
     )
     async def login_form(request: Request):
         service = _get_service(request)
+        if service.require_login_https and request.url.scheme != "https":
+            raise HTTPException(status_code=426, detail="HTTPS required")
         if not service.enabled:
             return templates.TemplateResponse(
                 request=request,
@@ -84,6 +90,7 @@ def register_auth_routes(
                 "route_prefix": _external_prefix(request),
                 "locale": _auth_locale(request),
                 "auth_disabled": False,
+                "password_login_enabled": service.password_login_enabled,
                 "error": None,
             },
         )
@@ -91,6 +98,15 @@ def register_auth_routes(
     @router.post(login_path, response_model=None, include_in_schema=False)
     async def login_action(request: Request):
         service = _get_service(request)
+        if service.require_login_https and request.url.scheme != "https":
+            raise HTTPException(status_code=426, detail="HTTPS required")
+        if service.profile_enabled:
+            origin = request.headers.get("origin")
+            expected_origin = str(request.url.replace(path="", query="", fragment=""))
+            if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"} or (
+                origin is not None and origin != expected_origin
+            ):
+                raise HTTPException(status_code=403, detail="Invalid sign-in origin")
 
         if not service.enabled:
             return templates.TemplateResponse(
@@ -110,11 +126,17 @@ def register_auth_routes(
         wants_html = "text/html" in accept
 
         try:
-            form = await request.form()
+            form = (
+                await read_account_form(request)
+                if service.password_login_enabled
+                else await request.form()
+            )
             raw_user_id = form.get("user_id", "")
             raw_token = form.get("token", "")
             user_id = raw_user_id.strip() if isinstance(raw_user_id, str) else ""
-            token = raw_token.strip() if isinstance(raw_token, str) else ""
+            token = raw_token if isinstance(raw_token, str) else ""
+            if not service.password_login_enabled:
+                token = token.strip()
         except Exception:
             if wants_html:
                 return templates.TemplateResponse(
@@ -124,7 +146,8 @@ def register_auth_routes(
                         "request": request,
                         "route_prefix": _external_prefix(request),
                         "locale": _auth_locale(request),
-                    "auth_disabled": False,
+                        "auth_disabled": False,
+                        "password_login_enabled": service.password_login_enabled,
                         "error": translate("auth.invalid_form", _auth_locale(request)),
                     },
                     status_code=400,
@@ -154,6 +177,7 @@ def register_auth_routes(
                         "route_prefix": _external_prefix(request),
                         "locale": _auth_locale(request),
                         "auth_disabled": False,
+                        "password_login_enabled": service.password_login_enabled,
                         "error": translate("auth.required", _auth_locale(request)),
                     },
                     status_code=400,
@@ -173,7 +197,7 @@ def register_auth_routes(
                 status_code=400,
             )
 
-        session, cookie = service.authenticate(user_id, token)
+        session, cookie = await run_in_threadpool(service.authenticate, user_id, token)
 
         if session is None or cookie is None:
             if wants_html:
@@ -185,7 +209,10 @@ def register_auth_routes(
                         "route_prefix": _external_prefix(request),
                         "locale": _auth_locale(request),
                         "auth_disabled": False,
-                        "error": "Неверные учётные данные" if _auth_locale(request) == 'ru' else "Invalid credentials",
+                        "password_login_enabled": service.password_login_enabled,
+                        "error": "Неверные учётные данные"
+                        if _auth_locale(request) == "ru"
+                        else "Invalid credentials",
                     },
                     status_code=401,
                 )
@@ -221,6 +248,16 @@ def register_auth_routes(
         session: SessionData = Depends(require_session),
     ):
         service = _get_service(request)
+        if service.profile_enabled:
+            supplied = request.headers.get("X-CSRF-Token")
+            if not supplied:
+                try:
+                    supplied = (await read_account_form(request)).get("csrf_token")
+                except ValueError:
+                    supplied = None
+            if not validate_csrf_token(supplied or "", session.csrf_token):
+                raise HTTPException(status_code=403, detail="CSRF validation failed")
+        await run_in_threadpool(service.revoke_session, session)
         accept = request.headers.get("accept", "")
         wants_html = "text/html" in accept
 

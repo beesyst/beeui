@@ -20,7 +20,7 @@
     <div class="w-100">
       <h3 class="card-title mb-0">{{ title }}</h3>
       {% if description %}
-        <div class="text-secondary small">{{ description }}</div>
+        <div class="text-secondary small"{% if table_id %} data-beeui-table-description{% endif %}>{{ description }}</div>
       {% endif %}
       {% if toolbar %}
       <div class="mt-2">
@@ -50,7 +50,7 @@
             </div>
             {% if toolbar.column_toggles and not ns.chooser_rendered %}{{ column_chooser(toolbar.column_toggles, locale) }}{% set ns.chooser_rendered = true %}{% endif %}
             {% elif field.type == "select" %}
-            <select class="form-select form-select-sm" name="{{ field.name }}" {% if field.multi %}multiple{% endif %} data-beeui-table-auto-submit aria-label="{{ field.label }}">
+            <select class="form-select form-select-sm w-auto" name="{{ field.name }}" {% if field.multi %}multiple{% endif %} data-beeui-table-auto-submit aria-label="{{ field.label }}">
               <option value="">{{ field.placeholder|default("", true) }}</option>
               {% for opt in field.options %}<option value="{{ opt.value }}"{% if field.value == opt.value %} selected{% endif %}>{{ opt.label }}</option>{% endfor %}
             </select>

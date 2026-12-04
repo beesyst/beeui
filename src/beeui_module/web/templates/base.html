@@ -1,4 +1,5 @@
 <!doctype html>
+{% set console_account = build_console_account(request, route_prefix, locale, workspace=workspace_full_bleed|default(false)) if build_console_account is defined else none %}
 <html lang="{{ locale|default('en') }}" data-bs-theme="{{ theme.mode }}" data-beeui-theme-config="{{ theme.selection }}">
   <head>
     <meta charset="utf-8" />
@@ -15,10 +16,10 @@ try{var d=document.documentElement,c=d.getAttribute('data-beeui-theme-config'),s
     {% if has_date_ranges %}
     <link rel="stylesheet" href="{{ route_prefix }}/static/vendor/litepicker/litepicker.min.css" data-beeui-runtime="litepicker-css" />
     {% endif %}
-    <link rel="stylesheet" href="{{ route_prefix }}/static/css/beeui.css?v=27" />
+    <link rel="stylesheet" href="{{ route_prefix }}/static/css/beeui.css?v=36" />
   </head>
   <body
-    class="{{ shell_classes }}"
+    class="{{ shell_classes }}{% if workspace_full_bleed %} beeui-workspace-full-bleed{% endif %}"
     data-beeui-static-prefix="{{ route_prefix }}/static"
     data-beeui-route-prefix="{{ route_prefix }}"
   >
@@ -26,14 +27,14 @@ try{var d=document.documentElement,c=d.getAttribute('data-beeui-theme-config'),s
 
     <div class="page beeui-page {{ layout.type_class }}">
       <div class="page-wrapper">
-        {% if layout.navbar_enabled %} {% include "components/navbar.html" %} {%
+        {% if layout.navbar_enabled and not workspace_full_bleed %} {% include "components/navbar.html" %} {%
         endif %}
 
-        <main class="page-body" aria-label="Main content">
+        <main class="page-body" aria-label="{{ page_title if workspace_full_bleed else 'Main content' }}">
           {% block content %}{% endblock %}
         </main>
 
-        {% include "components/footer.html" %}
+        {% if not workspace_full_bleed %}{% include "components/footer.html" %}{% endif %}
       </div>
     </div>
 
@@ -45,7 +46,7 @@ try{var d=document.documentElement,c=d.getAttribute('data-beeui-theme-config'),s
     <script>window.disableLitepickerStyles = true;</script>
     <script src="{{ route_prefix }}/static/vendor/litepicker/litepicker.min.js" data-beeui-runtime="litepicker"></script>
     {% endif %}
-    <script src="{{ route_prefix }}/static/js/beeui.js?v=32"></script>
+    <script src="{{ route_prefix }}/static/js/beeui.js?v=53"></script>
     {% block scripts %}{% endblock %}
   </body>
 </html>

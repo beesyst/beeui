@@ -46,7 +46,7 @@ Rules:
 - Perform one complete read-only review pass.
 - For additional targets, follow the specified `Role`, `Mode`, and `Skill`.
 - The actual manifest, diff, files, templates, static assets, package contents, and public contracts take precedence over the Issue, PR, and reports.
-- Do not modify files or run commands.
+- Do not modify files or run arbitrary commands. When needed, run only isolated allowlisted BeeMCP test suites under the rules in `AGENTS.md`.
 - Do not add optional polish, new requirements, or unrelated cleanup.
 - Do not require `uv lock --check`.
 - Return the result strictly in accordance with the review skill.

@@ -15,6 +15,7 @@ from beeui_module.pages.links import (
 )
 from beeui_module.pages.locale import resolve_localized_text, translate
 from beeui_module.pages.models import BeeUiConfig
+from beeui_module.pages.research import normalize_research_section
 from beeui_module.pages.router import (
     _build_language_switcher,
     _resolve_navigation_visibility,
@@ -26,8 +27,10 @@ from beeui_module.pages.router import (
     resolve_locale,
 )
 
+RESEARCH_SECTION_KINDS = {"investigation_graph", "technical_logs"}
+
 ALLOWED_SECTION_KINDS: frozenset[str] = frozenset(
-    {"key_value", "text", "table", "links"}
+    {"key_value", "text", "table", "links"} | RESEARCH_SECTION_KINDS
 )
 
 
@@ -188,6 +191,8 @@ def _normalize_key_value_section(section: dict[str, Any]) -> dict[str, Any] | No
         normalized["tone"] = tone
         display = item.get("display")
         normalized["display"] = _display_value(display, default=normalized["value"])
+        if item.get("copy") is True and isinstance(item.get("value"), str):
+            normalized["copy"] = True
         if variant == "modal_text":
             trigger_label = item.get("modal_trigger_label")
             if isinstance(trigger_label, str) and trigger_label.strip():
@@ -340,11 +345,17 @@ def normalize_sections(
     if not isinstance(raw_sections, list):
         return []
     normalized: list[dict[str, Any]] = []
+    research_count = 0
     for section in raw_sections:
         if not isinstance(section, dict):
             continue
         kind = section.get("kind")
-        if kind not in ALLOWED_SECTION_KINDS:
+        if not isinstance(kind, str) or kind not in ALLOWED_SECTION_KINDS:
+            continue
+        if kind in RESEARCH_SECTION_KINDS:
+            if research_count < 8:
+                normalized.append(normalize_research_section(section))
+                research_count += 1
             continue
         normalizer = _SECTION_NORMALIZERS.get(kind)
         if normalizer is None:
@@ -402,12 +413,16 @@ def render_beeui_detail_page(
 ) -> HTMLResponse:
     locale = resolve_locale(request, ui_config.locale)
     normalized = normalize_detail_page(page, locale=locale)
+    from beeui_module.blocks.layout_renderer import render_layout, resolve_layout_links
+
+    detail_blocks = render_layout(page.get("layout", []))
 
     theme = build_theme_context(ui_config)
     layout = build_layout_context(ui_config)
     shell_classes = build_shell_classes(theme, layout)
     current_params = _detail_preserved_params(request, locale, ui_config.locale.default)
     external_prefix = effective_external_prefix(request, route_prefix)
+    resolve_layout_links(detail_blocks, external_prefix, str(request.url.path))
     visibility_resolver = _resolve_navigation_visibility(request)
 
     back_href = normalized["back_href"]
@@ -421,6 +436,18 @@ def render_beeui_detail_page(
         current_params,
     )
     for section in sections:
+        for node in section.get("nodes", []):
+            if node["href"]:
+                node["href"] = prefix_internal_href(external_prefix, node["href"])
+            if node["inspector_href"]:
+                node["inspector_href"] = prefix_internal_href(
+                    external_prefix, node["inspector_href"]
+                )
+        for entry in section.get("entries", []):
+            if entry.get("inspector_href"):
+                entry["inspector_href"] = prefix_internal_href(
+                    external_prefix, entry["inspector_href"]
+                )
         for item in section.get("items", []):
             if (
                 isinstance(item, dict)
@@ -477,6 +504,11 @@ def render_beeui_detail_page(
         "warnings": normalized["warnings"],
         "sections": sections,
         "has_sections": bool(sections),
+        "detail_blocks": detail_blocks,
+        "has_graph": any(section.get("nodes") for section in sections),
+        "has_research": any(
+            section["kind"] in RESEARCH_SECTION_KINDS for section in sections
+        ),
         "has_warnings": bool(normalized["warnings"]),
         "error": None,
         "status": "ok",

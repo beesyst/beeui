@@ -1,0 +1,128 @@
+{% set ru = locale == 'ru' %}
+{% set graph = section.kind == 'investigation_graph' %}
+{% set heading = section.title or (('Граф' if ru else 'Graph') if graph else ('Журнал' if ru else 'Logs')) %}
+{% set inspector_prefix = 'beeui-research-' ~ section_index %}
+{% set copy_label = 'Скопировать' if ru else 'Copy' %}
+{% set node_kinds = {'group': ('Группа' if ru else 'Group'), 'execution': ('Выполнение' if ru else 'Execution'), 'action': ('Действие' if ru else 'Action'), 'observation': ('Наблюдение' if ru else 'Observation'), 'finding': ('Находка' if ru else 'Finding'), 'evidence': ('Доказательство' if ru else 'Evidence')} %}
+<div class="col-12" data-beeui-research{% if canvas_view %} data-canvas-view="true"{% endif %}{% if section.canvas_key %} data-graph-workspace="{{ section.canvas_key }}"{% endif %}>
+  <section class="card w-100" aria-labelledby="{{ inspector_prefix }}-heading">
+    <div class="{{ 'visually-hidden' if graph and workspace_full_bleed else 'card-header' }}">
+      <h3 class="beeui-section-title" id="{{ inspector_prefix }}-heading">{{ heading }}</h3>
+    </div>
+    <div class="card-body">
+      {% if section.state == 'rejected' %}
+      <p class="mb-0 text-secondary">{{ 'Некорректные данные' if ru else 'Invalid data' }}</p>
+      {% elif section.state == 'unavailable' %}
+      <p class="mb-0 text-secondary">{{ 'Недоступно' if ru else 'Unavailable' }}</p>
+      {% else %}
+      {% if section.state == 'incomplete' %}
+      <p class="text-secondary">{{ 'Доступна только часть данных' if ru else 'Only partial data is available' }}</p>
+      {% endif %}
+      {% if graph and (section.nodes or canvas_view) %}
+      {% if section.canvas_key or canvas_view %}
+      <p class="text-secondary" data-graph-runtime-status role="status" hidden
+         data-unavailable="{% if section.nodes %}{{ 'Граф недоступен. Используйте список узлов.' if ru else 'The canvas is unavailable. Use the node list.' }}{% else %}{{ 'Граф недоступен.' if ru else 'The canvas is unavailable.' }}{% endif %}">{{ 'Загрузка графа…' if ru else 'Loading canvas…' }}</p>
+      {% endif %}
+      {% if section.canvas_key %}
+      <div data-graph-filters hidden class="d-flex flex-wrap gap-2 mb-2">
+        {% set search_label = 'Поиск узлов' if ru else 'Search nodes' %}
+        <input class="form-control form-control-sm w-auto" type="search" data-graph-search
+               maxlength="160" aria-label="{{ search_label }}" placeholder="{{ search_label }}">
+        <select class="form-select form-select-sm w-auto" data-graph-kind aria-label="{{ 'Тип узла' if ru else 'Node type' }}">
+          <option value="">{{ 'Все типы' if ru else 'All types' }}</option>
+          {% for kind in section.nodes | map(attribute='kind') | unique %}
+          <option value="{{ kind }}">{{ node_kinds[kind] }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% endif %}
+      {% if canvas_view %}
+      <div class="btn-group beeui-graph-toolbar" data-graph-controls hidden
+           role="group" aria-label="{{ 'Масштаб графа' if ru else 'Graph zoom' }}">
+        <button class="btn btn-sm" type="button" data-graph-fit>{{ 'Вписать' if ru else 'Fit' }}</button>
+        <button class="btn btn-sm" type="button" data-graph-zoom="0.8" aria-label="{{ 'Уменьшить' if ru else 'Zoom out' }}">−</button>
+        <output class="btn btn-sm pe-none" data-graph-zoom-output>100%</output>
+        <button class="btn btn-sm" type="button" data-graph-zoom="1.25" aria-label="{{ 'Увеличить' if ru else 'Zoom in' }}">+</button>
+        <button class="btn btn-sm" type="button" data-graph-reset>{{ 'Сброс' if ru else 'Reset' }}</button>
+      </div>
+      {% else %}
+      <div data-graph-controls hidden class="d-flex flex-wrap gap-2 mb-2">
+        <button class="btn btn-sm" type="button" data-graph-zoom="1.25">{{ 'Увеличить' if ru else 'Zoom in' }}</button>
+        <button class="btn btn-sm" type="button" data-graph-zoom="0.8">{{ 'Уменьшить' if ru else 'Zoom out' }}</button>
+        <button class="btn btn-sm" type="button" data-graph-fit>{{ 'Показать целиком' if ru else 'Fit to view' }}</button>
+      </div>
+      {% endif %}
+      <div class="beeui-investigation-graph{% if canvas_view %} beeui-pan-zoom-canvas{% else %} border rounded mb-3{% endif %}" data-graph-canvas hidden aria-hidden="true"></div>
+      <script type="application/json" data-graph-data>{{ {'nodes': section.nodes | map(attribute='id') | list, 'edges': section.edges} | tojson }}</script>
+      {% if section.canvas_key %}
+      <p class="text-secondary" data-graph-empty role="status" hidden>{{ 'Узлы не найдены' if ru else 'No matching nodes' }}</p>
+      <details data-graph-list{% if canvas_view %} hidden{% elif not canvas_view %} open{% endif %}>
+        <summary>{{ 'Список узлов' if ru else 'Node list' }}</summary>
+      {% endif %}
+      <div class="list-group" aria-label="{{ 'Узлы' if ru else 'Nodes' }}">
+      {% if section.nodes %}
+        {% for node in section.nodes %}
+        <div class="list-group-item" data-graph-node="{{ node.id }}" data-node-kind="{{ node.kind }}"{% if node.position_key %} data-node-position-key="{{ node.position_key }}"{% endif %}>
+          <div class="d-flex flex-wrap align-items-center gap-2">
+            <span class="badge bg-secondary-lt">{{ node_kinds[node.kind] }}</span>
+            <span class="text-break" data-node-label>{{ node.label }}</span>
+            {% if node.status %}<span class="badge bg-secondary-lt text-wrap" data-node-status>{{ 'Статус' if ru else 'Status' }} · {{ node.status }}</span>{% endif %}
+            {% if node.outcome %}<span class="badge bg-secondary-lt text-wrap" data-node-outcome>{{ 'Результат проверки' if ru else 'Verification outcome' }} · {{ node.outcome }}</span>{% endif %}
+            <code class="text-break text-secondary">{{ node.id }}</code>
+            {% if section.canvas_key %}
+            <button class="btn btn-sm" type="button" data-graph-select hidden
+                    aria-label="{{ ('Выбрать узел' if ru else 'Select node') ~ ': ' ~ node.label }}"
+                    aria-pressed="false">{{ 'Выбрать' if ru else 'Select' }}</button>
+            {% endif %}
+            {% if node.href %}<a href="{{ node.href }}">{{ 'Подробнее' if ru else 'Details' }}</a>{% endif %}
+            {% if node.inspector_href %}
+            <button class="btn btn-sm" type="button" data-node-inspect="{{ node.inspector_href }}" data-inspection-id="{{ node.inspector_id }}" aria-haspopup="dialog" hidden>{{ 'Инспектор' if ru else 'Inspector' }}</button>
+            {% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      {% endif %}
+      </div>
+      {% if section.canvas_key %}</details>{% endif %}
+      {% if section.edges and not canvas_view %}
+      <details class="mt-3">
+        <summary>{{ 'Связи' if ru else 'Relationships' }}</summary>
+        <ul class="mt-2 mb-0">
+          {% for edge in section.edges %}
+          <li class="text-break">{{ edge.source }} → {{ edge.target }} · {{ edge.label }}</li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+      {% elif not graph and section.entries %}
+      <ul class="list-group beeui-technical-log">
+        {% for entry in section.entries %}
+        <li class="list-group-item" data-log-entry>
+          <div class="d-flex flex-wrap gap-2 align-items-center">
+            <span class="badge bg-{{ entry.tone }}-lt">{{ entry.level }}</span>
+            <time datetime="{{ entry.timestamp }}">{{ entry.timestamp }}</time>
+            <span class="text-break">{{ entry.source }}</span>
+            {% if entry.inspector_href %}
+            <button class="btn btn-sm" type="button" data-log-inspect="{{ entry.inspector_href }}" data-inspection-id="{{ entry.inspector_id }}" aria-haspopup="dialog" hidden>{{ 'Инспектор' if ru else 'Inspector' }}</button>
+            {% endif %}
+            {% if entry["copy"] %}
+            <button class="btn btn-sm ms-auto" type="button" data-log-copy data-copied="{{ 'Скопировано' if ru else 'Copied' }}" data-copy-failed="{{ 'Не удалось скопировать' if ru else 'Could not copy' }}" hidden>{{ copy_label }}</button>
+            {% endif %}
+          </div>
+          <pre class="beeui-inspector-log mb-0 mt-2"><code data-log-message>{{ entry.message }}</code></pre>
+          {% if entry["copy"] %}<span class="visually-hidden" role="status"></span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="mb-0 {{ 'visually-hidden' if graph and workspace_full_bleed else 'text-secondary' }}">{{ ('Нет узлов' if ru else 'No nodes') if graph else ('Записи журнала отсутствуют' if ru else 'No log entries') }}</p>
+      {% endif %}
+      {% endif %}
+    </div>
+  </section>
+  {% if (graph and (section.canvas_key or section.nodes | selectattr('inspector_href') | list)) or (not graph and section.entries | selectattr('inspector_href') | list) %}
+  {% set inspector_label = 'Инспектор' if ru else 'Inspector' %}
+  {% set close_label = 'Закрыть' if ru else 'Close' %}
+  {% include "components/execution_inspector.html" %}
+  {% endif %}
+</div>

@@ -135,7 +135,7 @@ async def async_safe_adapter_call(
 
 
 def error_status_code(code: str) -> int:
-    if code == "invalid_id":
+    if code in {"invalid_id", "invalid_input", "input_not_saved"}:
         return 400
     if code == "permission_denied":
         return 403

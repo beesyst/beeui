@@ -25,7 +25,7 @@ Do not:
 - create speculative architecture;
 - create preventive corrections without a demonstrated blocker;
 - commit, push, create or update a PR, or merge;
-- change the project version unless the Issue is explicitly release-related.
+- change the project version unless the approved task contract is explicitly release-related.
 
 Follow all stable repository, architecture, rendering, dependency, security and verification rules from `AGENTS.md`.
 
@@ -41,7 +41,7 @@ For every run obtain:
 
 For initial independent verification also obtain:
 
-- approved Issue or normalized approved task contract;
+- normalized approved task contract supplied in the current prompt;
 - planning constraints.
 
 For a correction run also obtain:
@@ -49,6 +49,14 @@ For a correction run also obtain:
 - explicit blocking findings from the completed final review.
 
 Do not require an implementation report or previous verification report.
+
+## Execution authority
+
+For initial verification, use the complete normalized approved task contract supplied in the current prompt. For a correction run, use the explicitly approved final-review blockers as the complete correction scope together with the supplied target information; do not require the full Issue. Explicitly approved amendments in the current task are part of its execution contract. Stale Issue text, old branch references and previous reports do not override the current authorized scope.
+
+Issue numbers and URLs are traceability metadata. Do not fetch, reopen, synchronize or modify remote GitHub Issues or PRs through web, GitHub API, `gh` or connectors unless the user explicitly delegates that separate operation. Remote GitHub inspection is not a prerequisite. Ordinary fixes within approved behavior need no reopened Issue or new iteration. Changes beyond the authorized contract require user approval and an updated task contract from ChatGPT.
+
+Preserve local security, authorization, public contract, exact worktree, Git and mandatory verification gates. Stop for missing execution authority, an incorrect target, an unsafe or incompatible change, or an unapproved requirement; do not stop merely because a remote Issue was not read.
 
 ## Workflow gates
 
@@ -71,7 +79,7 @@ Before verification:
 3. inspect `git status`;
 4. inventory committed changes relative to the base branch;
 5. inventory staged, unstaged and untracked changes;
-6. distinguish current-Issue changes from unrelated changes.
+6. distinguish current-task changes from unrelated changes.
 
 Stop when:
 
@@ -102,7 +110,7 @@ Read for every run:
 
 For initial independent verification also read:
 
-- the approved Issue or normalized approved task contract;
+- the normalized approved task contract supplied in the current prompt;
 - the relevant `docs/ROADMAP.md` section;
 - supplied planning constraints.
 
@@ -161,15 +169,15 @@ Do not treat a report as proof when current repository evidence contradicts it.
 A blocking finding must demonstrate one of:
 
 - an unsatisfied Acceptance Criterion;
-- incorrect current-Issue behavior;
-- unsafe current-Issue behavior;
+- incorrect current-task behavior;
+- unsafe current-task behavior;
 - an architecture or ownership violation;
 - a source-of-truth violation;
 - a public-contract incompatibility;
 - missing package or runtime behavior required by the Issue;
 - missing verification required by the Issue or actual change level;
 - an unintended dependency declaration, inventory `uv.lock` or version change;
-- unrelated changes entering the current Issue.
+- unrelated changes entering the current approved task.
 
 Do not create blockers from:
 
@@ -311,4 +319,4 @@ End with:
 version not changed
 ```
 
-unless the approved Issue explicitly requires release versioning.
+unless the approved task contract explicitly requires release versioning.

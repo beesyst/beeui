@@ -342,9 +342,10 @@ def test_sidebar_renders_generic_navigation_icons() -> None:
     response = TestClient(create_beeui_app()).get("/")
 
     assert response.status_code == 200
-    for icon in ("dashboard", "runs", "reports"):
+    for icon in ("dashboard", "runs", "reports", "apps", "layout-sidebar"):
         assert f'data-beeui-icon="{icon}"' in response.text
-    assert response.text.count("data-beeui-icon=") == 3
+    assert response.text.count("data-beeui-icon=") == 5
+    assert "data-sidebar-fold" in response.text
     assert 'class="ti ti-dashboard icon icon-1"' in response.text
     assert "http://" not in response.text.lower()
     assert "https://" not in response.text.lower()

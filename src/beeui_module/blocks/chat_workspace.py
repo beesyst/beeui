@@ -114,6 +114,11 @@ def normalize_messages(value: Any) -> list[dict]:
                     for link in _items(item.get("links", []), 8)
                 ],
                 "status": _text(item.get("status", ""), 80),
+                **(
+                    {"menu_action": _id(item["menu_action"])}
+                    if "menu_action" in item
+                    else {}
+                ),
                 "actions": [
                     _composer(action, controls=False)
                     for action in _items(item.get("actions", []), 3)
@@ -285,6 +290,24 @@ def _composer(value: Any, *, controls: bool = True) -> dict:
             origin_only=item.get("origin_only", False),
             invalid_message=_text(item.get("invalid_message", "")),
         )
+        visible_when = item.get("visible_when")
+        if visible_when is not None:
+            if (
+                not isinstance(visible_when, dict)
+                or not visible_when
+                or len(visible_when) > 4
+                or any(
+                    _id(key) not in names
+                    or not isinstance(options, list)
+                    or not 1 <= len(options) <= 8
+                    or any(type(option) is not str or not option for option in options)
+                    for key, options in visible_when.items()
+                )
+            ):
+                raise ValueError("Invalid field visibility")
+            field["visible_when"] = {
+                _id(key): list(options) for key, options in visible_when.items()
+            }
         fields.append(field)
     navigate = value.get("navigate")
     if navigate is not None:
@@ -298,6 +321,8 @@ def _composer(value: Any, *, controls: bool = True) -> dict:
     variant = value.get("variant", "form")
     if variant not in {"form", "compact"}:
         raise ValueError("Invalid composer variant")
+    if type(value.get("sensitive", False)) is not bool:
+        raise ValueError("Invalid composer sensitivity")
     menu = value.get("menu") if controls else None
     if menu is not None:
         if not isinstance(menu, dict):
@@ -363,6 +388,8 @@ def _composer(value: Any, *, controls: bool = True) -> dict:
     return {
         "variant": variant,
         "submit_on_enter": value.get("submit_on_enter") is True,
+        "sensitive": value.get("sensitive", False),
+        "redact_pending": value.get("redact_pending") is True,
         "menu": menu,
         "chips": chips,
         "primary": primary,
@@ -378,6 +405,11 @@ def _composer(value: Any, *, controls: bool = True) -> dict:
         else None,
         "confirmation": _text(value.get("confirmation", ""), 1024),
         "settings_label": _text(value.get("settings_label", "")),
+        **(
+            {"sync_href": _link(value["sync_href"])}
+            if controls and value.get("sync_href") is not None
+            else {}
+        ),
     }
 
 
@@ -460,6 +492,8 @@ def render_chat_workspace(raw: dict, width_class: str) -> dict:
                 "search",
                 "failed",
                 "pending",
+                "result_failed",
+                "open_full_page",
                 "conversation",
                 "context",
                 "close",

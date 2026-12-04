@@ -17,10 +17,17 @@ def project_root(start: Path | str | None = None) -> Path:
     )
 
 
-PROJECT_ROOT = project_root()
-CONFIG_DIR = PROJECT_ROOT / "config"
-LOGS_DIR = PROJECT_ROOT / "logs"
-STORAGE_DIR = PROJECT_ROOT / "storage"
+def __getattr__(name: str) -> Path:
+    names = {
+        "PROJECT_ROOT": None,
+        "CONFIG_DIR": "config",
+        "LOGS_DIR": "logs",
+        "STORAGE_DIR": "storage",
+    }
+    if name not in names:
+        raise AttributeError(name)
+    root = project_root()
+    return root if names[name] is None else root / names[name]
 
 
 def config_directory(root: Path | str | None = None) -> Path:

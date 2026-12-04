@@ -1,4 +1,13 @@
-{% if block.type == "chat_workspace" %}
+{% if block.type == "canvas_workspace" %}
+{% include "components/layout/canvas_workspace.html" %}
+{% elif block.type == "managed_terminal" %}
+{% include "components/layout/managed_terminal.html" %}
+{% else %}
+{% if block.type in ("investigation_graph", "technical_logs") %}
+  {% set section = block.section %}
+  {% set section_index = section_index | default(0) %}
+  {% include "components/research_section.html" %}
+{% elif block.type == "chat_workspace" %}
   {% include "components/layout/chat_workspace.html" %}
 {% elif block.type == "hero_snapshot" %}
   {% include "components/layout/hero_snapshot.html" %}
@@ -32,6 +41,10 @@
   {% include "components/layout/kpi_grid.html" %}
 {% elif block.type == "state_grid" %}
   {% include "components/layout/state_grid.html" %}
+{% elif block.type == "http_evidence" %}
+  {% include "components/layout/http_evidence.html" %}
+{% elif block.type == "graph_navigation" %}
+  {% include "components/layout/graph_navigation.html" %}
 {% elif block.type == "quick_links" %}
   {% include "components/layout/quick_links.html" %}
 {% elif block.type == "group" %}
@@ -44,4 +57,6 @@
   {% include "components/layout/filter_form.html" %}
 {% elif block.type == "degraded" %}
   {% include "components/layout/degraded.html" %}
+{% endif %}
+
 {% endif %}

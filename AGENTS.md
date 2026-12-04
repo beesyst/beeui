@@ -4,7 +4,7 @@
 
 This file contains stable repository-wide rules for AI agents working with `beeui`.
 
-Task-specific requirements belong in the approved Issue.
+Task-specific requirements belong in the approved Issue or current normalized approved task contract.
 
 Detailed workflows belong in `.agents/skills/`.
 
@@ -12,7 +12,7 @@ Prompts should normally contain only:
 
 - selected workflow;
 - exact target information;
-- approved Issue;
+- approved Issue or current normalized approved task contract;
 - implementation or verification evidence;
 - task-specific constraints.
 
@@ -22,7 +22,7 @@ Do not duplicate stable repository rules inside every executor prompt.
 
 Use this order:
 
-1. Current explicit task instructions and approved Issue.
+1. Current explicit task instructions and the current user-approved normalized task contract (or approved Issue for planning and review).
 2. This `AGENTS.md`.
 3. Selected repository skill.
 4. Current repository contracts and documentation.
@@ -38,7 +38,7 @@ Tool, authority and read-only restrictions apply only to the current task and ag
 
 When producing a prompt for another agent, do not copy the current agent's tool restrictions unless they are explicitly required for that executor.
 
-Planning, prompt-preparation and review tasks may use BeeMCP in read-only mode.
+Planning, prompt-preparation and review tasks may use BeeMCP for repository inspection and isolated tests under the rules below.
 
 Implementation and correction prompts are executed by DeepSeek through Copilot or by Codex. They must instruct the executor to work in the exact target worktree using its available local repository tools.
 
@@ -49,15 +49,30 @@ Implementation prompts must not require:
 - MCP Mode;
 - read-only behavior.
 
-Implementation executors may inspect files, modify the exact target worktree and run local checks within the approved Issue.
+Implementation executors may inspect files, modify the exact target worktree and run local checks within the current approved task contract.
 
 They must not commit, push, create or update a PR, or merge unless the current task explicitly authorizes that operation.
 
+## GitHub and execution contract boundary
+
+1. ChatGPT owns remote GitHub Issue/PR context resolution, approved scope normalization, and delivery coordination.
+2. Copilot/Codex implementation and correction workflows consume the approved normalized task contract supplied in the current prompt. A complete normalized contract is sufficient execution authority for the defined development scope; no GitHub Issue fetch is required.
+3. Implementation and correction executors MUST NOT fetch, reopen, synchronize or modify remote GitHub Issues/PRs through web, GitHub API, `gh` or connectors unless the user explicitly delegates that separate operation.
+4. Issue numbers and URLs supplied for traceability are metadata, not instructions for the executor to fetch remote context.
+5. The current user-approved normalized contract defines the target worktree, expected branch, Scope, Acceptance Criteria and approved corrections. Stale Issue text, old branch references and previous implementation reports must not override it.
+6. Explicitly approved scope amendments supplied in the current task are part of that task's execution contract. Ordinary bug fixes within the approved behavior do not require reopening the Issue or creating a new iteration.
+7. Never silently expand the approved behavior. Changes beyond the current authorized contract require user approval and an updated task contract from ChatGPT.
+8. Local repository security rules, authorization boundaries, public API contracts and mandatory verification remain enforceable. Stop for an actual unsafe or incompatible change, missing execution authority, incorrect current worktree, or an unapproved requirement, not merely because a remote Issue was not read.
+9. Local `git status`, `git diff`, branch verification, tests, build and contract checks remain mandatory where applicable. Remote GitHub inspection is not a prerequisite.
+10. GitHub-based independent review, PR preparation and Issue updates remain the responsibility of ChatGPT/user workflows unless explicitly delegated.
+
+For implementation and correction, references below to the approved Issue or current Issue mean the current authorized task contract, including approved amendments or final-review blockers where applicable. BeeMCP planning and review rules retain their existing GitHub context requirements.
+
 ## BeeMCP rules
 
-These rules apply only when the current task explicitly selects BeeMCP for read-only planning, prompt preparation or review.
+These rules apply only when the current task explicitly selects BeeMCP for planning, prompt preparation or review.
 
-BeeMCP is read-only.
+BeeMCP provides read-only access to permitted files, Git manifests and diffs, GitHub context and artifacts. It can run allowlisted local test suites on an isolated source snapshot with no write access to working repositories. BeeMCP provides no repository editing, arbitrary shell or commands, Git write operations, dependency installation or external lab execution.
 
 Available repository tools include:
 
@@ -72,7 +87,9 @@ Available repository tools include:
 - `read_local_artifact`;
 - `read_project_visual`;
 - `search_project`;
-- `get_github_context`.
+- `get_github_context`;
+- `start_test_suite` — start an allowlisted local test suite;
+- `get_test_result` — retrieve the job status, exit code and bounded diagnostic summary.
 
 Do not refer to nonexistent tools such as `get_file`.
 
@@ -172,7 +189,7 @@ Read documents required by the selected skill.
 Common documents include:
 
 - `AGENTS.md`;
-- approved Issue;
+- approved Issue or current normalized approved task contract;
 - relevant section of `docs/ROADMAP.md`;
 - `docs/SDLC.md`;
 - `docs/SECURITY.md`;
@@ -333,7 +350,7 @@ Use:
   - `docs/INTEGRATION.md`;
   - `docs/WEB_UI.md`;
 
-- iteration scope: approved Issue aligned with `docs/ROADMAP.md`;
+- iteration scope: current approved task contract, or approved Issue aligned with `docs/ROADMAP.md` for planning and review;
 - runtime evidence: rendered routes, logs and bounded artifacts;
 - package evidence: installed package or wheel templates/static assets.
 
@@ -347,7 +364,7 @@ Rules:
 - product artifacts are evidence, not BeeUI configuration;
 - secrets belong only in environment variables or approved secret stores;
 - cookies, query parameters and localStorage are user-preference or request inputs, not product configuration;
-- preserve compatibility unless the Issue explicitly permits a breaking change.
+- preserve compatibility unless the current approved task contract explicitly permits a breaking change.
 
 ## Configuration rules
 
@@ -405,7 +422,7 @@ BeeUI must not:
 
 ## Implementation rules
 
-- Stay inside the approved Issue.
+- Stay inside the current approved task contract; for planning and review, stay inside the approved Issue.
 - Prefer the smallest complete solution.
 - Follow KISS.
 - Do not perform unrelated refactoring.
@@ -595,14 +612,14 @@ Use `uv run` for Python commands.
 
 Use `./start.sh` for repository entrypoints where applicable.
 
-Review agents using BeeMCP cannot execute commands.
+ChatGPT may independently run BeeMCP tests when needed for diagnosis, regression checks or final review. Do not run tests automatically on every request. Before starting, verify the exact `target` and that the `suite` is available and allowlisted for it. Follow security restrictions and required confirmations. If no suitable suite is available, report the limitation and give the exact command for local verification.
 
-They may use supplied command output as evidence, but must:
+When evaluating verification evidence:
 
 - name the supplied command;
-- distinguish reported evidence from inspected code;
+- distinguish tests run directly through BeeMCP from results supplied by the user or another agent and from inspected code;
 - verify that required scenarios are covered;
-- never claim MCP ran tests.
+- treat a passing suite as evidence only for the scenarios it covers.
 
 Missing verification is a blocker only when required by:
 

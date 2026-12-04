@@ -1,0 +1,58 @@
+{% from "components/primitives/icon.html" import tabler_icon %}
+{% set ru = locale == 'ru' %}
+{% set profile = 'Профиль' if ru else 'Profile' %}
+{% set modules = navigation | selectattr('path', 'equalto', '/modules') | rejectattr('disabled') | first | default(none) %}
+<div class="navbar-footer beeui-workspace-account dropup">
+  <button type="button" class="btn btn-ghost-secondary" data-bs-toggle="dropdown"
+          id="beeui-workspace-account" aria-expanded="false" aria-label="{{ profile }}">
+    <span class="avatar avatar-sm">{{ tabler_icon('user-circle', 'icon') }}</span>
+    {% if console_account %}
+    <span class="beeui-account-text text-start">
+      <span class="d-block text-truncate">{{ console_account.name }}</span>
+      <span class="d-block small text-secondary">{{ console_account.role }}</span>
+    </span>
+    {% endif %}
+  </button>
+  <div class="dropdown-menu" aria-labelledby="beeui-workspace-account">
+    {% if console_account and console_account.href %}
+    <a class="dropdown-item" href="{{ console_account.href }}">
+      {{ tabler_icon('user-circle', 'icon dropdown-item-icon') }}
+      <span class="text-break">{{ console_account.name }}</span>
+      <span class="visually-hidden">{{ profile }}</span>
+    </a>
+    {% else %}
+    <div class="dropdown-header">{{ profile }}</div>
+    {% if console_account %}
+    <div class="px-3 pb-2 text-break">{{ console_account.name }} · {{ console_account.role }}</div>
+    {% endif %}
+    {% endif %}
+    {% if modules and modules.href %}
+    <a class="dropdown-item" href="{{ modules.href }}">{{ tabler_icon('apps', 'icon dropdown-item-icon') }} {{ 'Модули' if ru else 'Modules' }}</a>
+    {% endif %}
+    <div class="dropdown-divider"></div>
+    {% if language_switcher %}
+    <div class="dropdown-header">{{ tabler_icon('language', 'icon') }} {{ 'Язык' if ru else 'Language' }}</div>
+    {% for item in language_switcher %}
+    {% set language = {'ru': 'Русский', 'en': 'English'}.get(item.lang, item.label) %}
+    {% if item.active %}
+    <span class="dropdown-item active" aria-current="true">{{ language }}</span>
+    {% else %}
+    <a class="dropdown-item" href="{{ item.href }}" hreflang="{{ item.lang }}">{{ language }}</a>
+    {% endif %}
+    {% endfor %}
+    {% endif %}
+    <div class="dropdown-header">{{ translate("theme.label", locale) }}</div>
+    <div id="beeui-theme-buttons">
+      {% for mode, icon in (('system','device-desktop'), ('light','sun'), ('dark','moon')) %}
+      <button type="button" class="dropdown-item" data-theme-mode="{{ mode }}" data-workspace-theme
+              aria-pressed="false">{{ tabler_icon(icon, 'icon dropdown-item-icon') }} {{ translate("theme." ~ mode, locale) }}</button>
+      {% endfor %}
+    </div>
+    {% if console_account %}
+    <div class="dropdown-divider"></div>
+    <form action="{{ route_prefix }}/auth/logout" method="post"{% if console_account.href %} data-account-form{% endif %}>
+      <button type="submit" class="dropdown-item">{{ tabler_icon('logout', 'icon dropdown-item-icon') }} {{ 'Выход' if ru else 'Sign out' }}</button>
+    </form>
+    {% endif %}
+  </div>
+</div>

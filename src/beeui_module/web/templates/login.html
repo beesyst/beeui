@@ -66,7 +66,7 @@ try{var d=document.documentElement,c=d.getAttribute('data-beeui-theme-config'),s
         <form method="POST" action="{{ route_prefix }}/auth/login" class="card card-md">
           <div class="card-body">
             <div class="mb-3">
-              <label class="form-label" for="user_id">{% if locale == 'ru' %}ID пользователя{% else %}User ID{% endif %}</label>
+              <label class="form-label" for="user_id">{% if password_login_enabled %}{{ 'Логин' if locale == 'ru' else 'Username' }}{% else %}{{ 'ID пользователя' if locale == 'ru' else 'User ID' }}{% endif %}</label>
               <input
                 type="text"
                 id="user_id"
@@ -78,13 +78,12 @@ try{var d=document.documentElement,c=d.getAttribute('data-beeui-theme-config'),s
               />
             </div>
             <div class="mb-3">
-              <label class="form-label" for="token">{% if locale == 'ru' %}Токен{% else %}Token{% endif %}</label>
+              <label class="form-label" for="token">{% if password_login_enabled %}{{ 'Пароль или прежний токен' if locale == 'ru' else 'Password or legacy token' }}{% else %}{{ 'Токен' if locale == 'ru' else 'Token' }}{% endif %}</label>
               <input
                 type="password"
                 id="token"
                 name="token"
                 class="form-control"
-                placeholder="{% if locale == 'ru' %}Ваш токен оператора/администратора{% else %}Your operator/admin token{% endif %}"
                 autocomplete="current-password"
                 required
               />

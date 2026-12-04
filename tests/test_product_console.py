@@ -240,7 +240,7 @@ def test_mounted_artifact_and_catalog_links_use_effective_external_prefix() -> N
 
     catalog = client.get("/ui/components?lang=ru")
     assert catalog.status_code == 200
-    assert 'href="/ui/static/css/beeui.css?v=27"' in catalog.text
+    assert 'href="/ui/static/css/beeui.css?v=36"' in catalog.text
     assert 'href="/ui/"' in catalog.text
     assert 'href="/ui/components/interface?lang=ru"' in catalog.text
     assert 'href="/ui/components?lang=en"' in catalog.text
@@ -1563,6 +1563,7 @@ def test_data_table_non_live_get_controls_render_with_browser_fallback() -> None
     assert "data-beeui-table-id" not in html
     assert '<form method="GET" action="/"' in html
     assert 'name="state"' in html
+    assert 'class="form-select form-select-sm w-auto" name="state"' in html
     assert "data-beeui-table-auto-submit" in html
     assert "data-beeui-page-size-select" in html
     assert 'href="/queue?size=25"' in html
@@ -1651,8 +1652,9 @@ def test_data_table_toolbar_multiple_checkbox_dropdowns() -> None:
     response = TestClient(create_beeui_app(adapter=MultiDropdownAdapter())).get("/")
 
     assert response.status_code == 200
-    assert response.text.count("btn-outline-secondary dropdown-toggle") == 2
-    assert "btn-ghost-secondary" not in response.text
+    main = response.text.split("<main ", 1)[1].split("</main>", 1)[0]
+    assert main.count("btn-outline-secondary dropdown-toggle") == 2
+    assert "btn-ghost-secondary" not in main
     assert "Status" in response.text
     assert "Type" in response.text
 
@@ -1854,7 +1856,12 @@ def test_data_table_bounded_actions_render_only_valid_metadata() -> None:
                                 ]
                             },
                             "columns": [
-                                {"key": "actions", "label": "", "cell": "actions"}
+                                {
+                                    "key": "actions",
+                                    "label": "",
+                                    "cell": "actions",
+                                    "actions_align": "start",
+                                }
                             ],
                             "rows": [
                                 {
@@ -1882,7 +1889,7 @@ def test_data_table_bounded_actions_render_only_valid_metadata() -> None:
     assert "Confirm \\u003cemail\\u003e blocking." in response.text
     assert "Add &lt;email&gt;" in response.text
     assert "beeui-table-actions-cell" in response.text
-    assert "justify-content-end" in response.text
+    assert "justify-content-start" in response.text
     assert '"type": "email"' in response.text
     assert 'stroke="currentColor"' in response.text
     assert 'fill="none"' in response.text
@@ -2883,3 +2890,83 @@ def test_product_console_navigation_uses_visibility_resolver() -> None:
     assert response.status_code == 200
     assert 'href="/runs"' not in response.text
     assert 'href="/"' in response.text
+
+
+def test_managed_terminal_validates_links_context_and_actions():
+    from beeui_module.blocks.layout_renderer import render_layout, resolve_layout_links
+
+    block = {
+        "type": "managed_terminal",
+        "context": {"case_id": "case-1", "revision": "1", "nonce": "token"},
+        "actions": {
+            "create": "terminal_create",
+            "execute": "terminal_execute",
+            "close": "terminal_close",
+        },
+        "tabs": [
+            {
+                "id": "tab-1",
+                "label": "Shell 1",
+                "href": "/research?tab=1",
+                "closed": False,
+            }
+        ],
+        "selected": "tab-1",
+        "history": [
+            {
+                "id": "exec-1",
+                "command": "pwd",
+                "status": "completed",
+                "exit_code": 0,
+                "stdout": "/workspace\n",
+                "stderr": "",
+                "inspector_id": "execution-1",
+                "inspector_href": "/api/inspection?id=1",
+            }
+        ],
+    }
+    rendered = render_layout([block])
+    assert rendered[0]["type"] == "managed_terminal"
+    resolve_layout_links(rendered, "/embedded", "/research")
+    assert rendered[0]["sessions"][0]["href"] == "/embedded/research?tab=1"
+    assert (
+        rendered[0]["history"][0]["inspector_href"] == "/embedded/api/inspection?id=1"
+    )
+    bad = {**block, "tabs": [{**block["tabs"][0], "href": "https://attacker.example"}]}
+    assert render_layout([bad])[0]["type"] == "degraded"
+    bad = {**block, "actions": {**block["actions"], "execute": "../unsafe"}}
+    assert render_layout([bad])[0]["type"] == "degraded"
+
+
+def test_inspector_links_reject_foreign_destinations():
+    from beeui_module.blocks.layout_renderer import render_layout
+
+    block = render_layout(
+        [
+            {
+                "type": "quick_links",
+                "title": "Links",
+                "items": [
+                    {
+                        "label": "Safe",
+                        "href": "/api/inspection",
+                        "inspector_id": "execution-1",
+                    },
+                    {
+                        "label": "Foreign",
+                        "href": "https://foreign.example/",
+                        "inspector_id": "execution-2",
+                    },
+                    {
+                        "label": "Invalid",
+                        "href": "/api/inspection",
+                        "inspector_id": "bad id",
+                    },
+                ],
+            }
+        ]
+    )[0]
+    assert block["items"][0]["inspector_id"] == "execution-1"
+    assert block["items"][1]["href"] is None
+    assert block["items"][1]["inspector_id"] is None
+    assert block["items"][2]["inspector_id"] is None

@@ -50,7 +50,7 @@
                 <span class="text-secondary small">{{ cell.label }}</span>
               </div>
             {% elif cell.type == "actions" %}
-              <div class="btn-actions flex-nowrap justify-content-end">
+              <div class="btn-actions flex-nowrap justify-content-{{ col.actions_align }}">
               {% for action in cell.get("items", []) %}
                 {% if action.href %}<a href="{{ action.href }}" class="btn btn-sm btn-ghost-primary">{{ action.label }}</a>{% elif action.action_id and action.icon %}<button type="button" class="btn btn-action" aria-label="{{ action.label }}" title="{{ action.label }}" data-beeui-bounded-action data-action='{{ action|tojson }}'>{{ tabler_icon(action.icon, "icon" ~ (" text-" ~ action.tone if action.tone else "")) }}</button>{% elif action.action_id %}<button type="button" class="btn btn-sm btn-ghost-primary" data-beeui-bounded-action data-action='{{ action|tojson }}'>{{ action.label }}</button>{% else %}<span class="btn btn-sm btn-ghost-primary disabled">{{ action.label }}</span>{% endif %}
               {% endfor %}

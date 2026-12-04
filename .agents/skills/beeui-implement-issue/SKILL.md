@@ -9,7 +9,7 @@ description: Implement one approved BeeUI Issue in the exact target worktree and
 
 Use this workflow after:
 
-- an Issue has been approved;
+- a normalized task contract has been approved;
 - an exact BeeUI target worktree exists;
 - the expected feature branch has been prepared.
 
@@ -21,10 +21,10 @@ The executor may:
 
 Do not:
 
-- expand the approved Issue;
+- expand the approved task contract;
 - perform unrelated refactoring, cleanup or optional visual polish;
 - commit, push, create or update a PR, or merge;
-- change the project version unless the Issue is explicitly release-related.
+- change the project version unless the approved task contract is explicitly release-related.
 
 Follow all stable repository, architecture, configuration, rendering, dependency, security and verification rules from `AGENTS.md`.
 
@@ -36,14 +36,22 @@ Obtain:
 - exact target worktree;
 - expected branch;
 - base branch;
-- approved Issue or normalized approved task contract;
-- Issue source when supplied;
+- normalized approved task contract supplied in the current prompt;
+- Issue number or URL as traceability metadata when supplied;
 - planning constraints;
 - explicitly supplied related-repository contracts.
 
+## Execution authority
+
+A complete normalized approved task contract supplied in the current prompt is sufficient execution authority instead of an Issue. It defines the target worktree, expected branch, Scope, Acceptance Criteria and any explicitly approved amendments or corrections. Issue numbers and URLs are traceability metadata; stale Issue text, old branch references and previous reports do not override the current contract.
+
+Do not fetch, reopen, synchronize or modify remote GitHub Issues or PRs through web, GitHub API, `gh` or connectors unless the user explicitly delegates that separate operation. Remote GitHub inspection is not a prerequisite. Ordinary fixes within approved behavior need no reopened Issue or new iteration. Changes beyond the authorized contract require user approval and an updated task contract from ChatGPT.
+
+Preserve local security, authorization, public contract, exact worktree, Git and mandatory verification gates. Stop for missing execution authority, an incorrect target, an unsafe or incompatible change, or an unapproved requirement; do not stop merely because a remote Issue was not read.
+
 ## Workflow gates
 
-Before proposing, designing or editing, read every task-declared file completely. Add and read any additional needed file before changing a related file. Current files and contracts are authoritative; reports and prior comments are supporting evidence. Map the Issue to its current `docs/ROADMAP.md` iteration, stay within approved scope, and preserve: BeeUI renders, product decides. Do not introduce optional polish, unrelated cleanup, speculative architecture, no-code, auth, config apply, standalone service, separate frontend or product-specific generic-renderer logic.
+Before proposing, designing or editing, read every task-declared file completely. Add and read any additional needed file before changing a related file. Current files and contracts are authoritative; reports and prior comments are supporting evidence. Map the approved task contract to its supplied `docs/ROADMAP.md` context, stay within approved scope, and preserve: BeeUI renders, product decides. Do not introduce optional polish, unrelated cleanup, speculative architecture, no-code, auth, config apply, standalone service, separate frontend or product-specific generic-renderer logic.
 
 Determine change level, read applicable SDLC/security requirements, and derive proportional checks from the changed boundary. Use the smallest complete solution and proportional public-behavior tests in existing files/helpers; do not add implementation-detail-only tests, duplicate assertions, new test files/helpers without need, unrelated test rewrites or formatting churn. Do not add first-party code/test comments, inline explanations, TODO/FIXME/NOTE or separators; preserve legal, license, upstream and provenance comments.
 
@@ -58,15 +66,15 @@ Before changing files:
 3. inspect `git status`;
 4. verify the requested target worktree;
 5. identify committed, staged, unstaged and untracked changes;
-6. distinguish current-Issue changes from unrelated pre-existing changes.
+6. distinguish current-task changes from unrelated pre-existing changes.
 
 Stop when:
 
 - the path differs from the requested target;
 - the branch differs from the expected branch;
 - unrelated changes prevent safe attribution;
-- the approved Issue or normalized approved task contract is missing;
-- the Issue materially conflicts with `AGENTS.md` or an existing public contract.
+- the normalized approved task contract supplied in the current prompt is missing;
+- the current approved task contract materially conflicts with `AGENTS.md` or an existing public contract.
 
 Do not silently:
 
@@ -80,7 +88,7 @@ Do not silently:
 Read:
 
 - `AGENTS.md`;
-- the approved Issue or normalized approved task contract;
+- the normalized approved task contract supplied in the current prompt;
 - the relevant `docs/ROADMAP.md` section;
 - `docs/SDLC.md`;
 - `docs/SECURITY.md`;
@@ -89,11 +97,11 @@ Read:
 - directly relevant configuration;
 - directly relevant tests.
 
-Read templates, static assets, package-data declarations and documentation when affected by the Issue.
+Read templates, static assets, package-data declarations and documentation when affected by the approved task contract.
 
 Read related repositories only when an explicitly supplied public contract must be verified.
 
-Do not modify another repository unless the approved Issue explicitly assigns implementation there.
+Do not modify another repository unless the approved task contract explicitly assigns implementation there.
 
 Treat planning reports and previous comments as supporting context only.
 
@@ -119,7 +127,7 @@ Before implementation, identify:
 - compatibility requirements;
 - checks required by the actual change level.
 
-If the actual implementation requires a higher change level than the Issue declares:
+If the actual implementation requires a higher change level than the approved task contract declares:
 
 1. report the mismatch;
 2. identify the affected boundary;
@@ -139,9 +147,9 @@ During implementation:
 - update only the owning documentation when the approved change materially changes a public contract or makes its current description incorrect;
 - do not update ROADMAP status, SDLC, security policy, unrelated documentation or upstream vendor snapshots as routine implementation cleanup;
 - report `Documentation: no change required` when no material documentation change is needed;
-- preserve backward compatibility unless the Issue explicitly permits a breaking change;
-- keep dependency declarations and project version unchanged unless the Issue explicitly requires otherwise;
-- keep all changes attributable to the current Issue.
+- preserve backward compatibility unless the approved task contract explicitly permits a breaking change;
+- keep dependency declarations and project version unchanged unless the approved task contract explicitly requires otherwise;
+- keep all changes attributable to the current approved task.
 
 Do not add behavior merely because it may be useful in a future iteration.
 
@@ -149,13 +157,13 @@ Do not add behavior merely because it may be useful in a future iteration.
 
 Map every Acceptance Criterion to implementation and verification evidence.
 
-Add or update only tests proportional to the Issue.
+Add or update only tests proportional to the approved task contract.
 
 Prefer existing test files and helpers. Create a new test file or helper only when the required behavior cannot be covered cleanly in the existing structure.
 
 Run all checks required by:
 
-- the approved Issue;
+- the approved task contract;
 - the actual change level;
 - `docs/SDLC.md`;
 - `docs/SECURITY.md`;
@@ -200,7 +208,7 @@ When a required check cannot be run, state:
 Before reporting completion:
 
 1. inspect the final `git status`;
-2. inspect the complete current-Issue diff;
+2. inspect the complete current-task diff;
 3. confirm that no unrelated files entered the change;
 4. confirm Acceptance Criteria coverage;
 5. confirm documentation and contract consistency;
@@ -246,7 +254,7 @@ For every substantive change, use:
 <implemented behavior>
 
 Почему:
-<approved Issue requirement>
+<approved task contract requirement>
 ```
 
 Do not include a raw diff.
@@ -259,4 +267,4 @@ End with:
 version not changed
 ```
 
-unless the approved Issue explicitly requires release versioning.
+unless the approved task contract explicitly requires release versioning.

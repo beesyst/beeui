@@ -21,9 +21,15 @@ _BEEUI_TRANSLATIONS: dict[str, dict[str, str]] = {
     "chart.empty": {"en": "No data to display", "ru": "Нет данных для отображения"},
     "chart.unavailable": {"en": "Chart unavailable", "ru": "График недоступен"},
     "chart.error": {"en": "Chart render error", "ru": "Ошибка рендеринга графика"},
-    "auth.disabled": {"en": "Auth is disabled in local/dev mode", "ru": "Аутентификация отключена в локальном режиме"},
+    "auth.disabled": {
+        "en": "Auth is disabled in local/dev mode",
+        "ru": "Аутентификация отключена в локальном режиме",
+    },
     "auth.invalid_form": {"en": "Invalid form data", "ru": "Неверные данные формы"},
-    "auth.required": {"en": "User ID and token are required", "ru": "Необходимы ID пользователя и токен"},
+    "auth.required": {
+        "en": "User ID and token are required",
+        "ru": "Необходимы ID пользователя и токен",
+    },
     "theme.label": {"en": "Theme", "ru": "Тема"},
     "theme.system": {"en": "System", "ru": "Системная"},
     "theme.light": {"en": "Light", "ru": "Светлая"},
@@ -102,8 +108,10 @@ def build_lang_switch_href(
     request: Request,
     target_lang: str,
     route_prefix: str,
+    *,
+    preserve: frozenset[str] | None = None,
 ) -> str:
-    current_params = preserve_allowed_params(dict(request.query_params))
+    current_params = preserve_allowed_params(dict(request.query_params), preserve)
     current_params["lang"] = target_lang
     qs = urlencode(sorted(current_params.items()))
     path = str(request.url.path)

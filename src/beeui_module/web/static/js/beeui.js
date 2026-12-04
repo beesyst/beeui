@@ -17,6 +17,63 @@
     syncSidebarState();
     sidebar.addEventListener("transitionend", syncSidebarState);
     sidebar.addEventListener("click", syncSidebarState);
+
+    const shell = sidebar.closest(".beeui-sidebar");
+    const fold = shell.querySelector("[data-sidebar-fold]");
+    const brand = shell.querySelector(".navbar-brand a");
+    const preference = "beeui-sidebar:" + document.body.dataset.beeuiRoutePrefix;
+    const isFolded = () => shell.classList.contains("beeui-sidebar-collapsed");
+    const isPreview = () => shell.classList.contains("beeui-sidebar-preview");
+    const preview = (active) => shell.classList.toggle("beeui-sidebar-preview", active && isFolded());
+    function setFolded(folded) {
+      preview(false);
+      shell.classList.toggle("beeui-sidebar-collapsed", folded);
+      fold.setAttribute("aria-expanded", String(!folded));
+      fold.setAttribute("aria-label", folded ? fold.dataset.labelExpand : fold.dataset.labelFold);
+    }
+    const tooltips = [];
+    function hideTooltips() {
+      tooltips.forEach((tooltip) => tooltip.hide());
+    }
+    try {
+      const saved = localStorage.getItem(preference);
+      if (saved === "folded" || saved === "expanded") setFolded(saved === "folded");
+    } catch (_) {}
+    fold.addEventListener("click", function () {
+      setFolded(!isFolded());
+      hideTooltips();
+      try {
+        localStorage.setItem(preference, isFolded() ? "folded" : "expanded");
+      } catch (_) {}
+    });
+    brand.addEventListener("pointerenter", function (event) {
+      if (event.pointerType !== "mouse") return;
+      hideTooltips();
+      preview(true);
+    });
+    shell.addEventListener("pointerleave", () => preview(false));
+    shell.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") {
+        preview(false);
+        hideTooltips();
+      }
+    });
+    if (window.tabler && window.tabler.Tooltip) {
+      shell.querySelectorAll("[data-sidebar-tooltip]").forEach(function (link) {
+        const tooltip = new window.tabler.Tooltip(link, {
+          title: link.dataset.sidebarTooltip, placement: "right", trigger: "manual",
+          container: document.body, html: false
+        });
+        tooltips.push(tooltip);
+        function show() {
+          if (isFolded() && !isPreview() && fold.getClientRects().length) tooltip.show();
+        }
+        link.addEventListener("pointerenter", show);
+        link.addEventListener("focus", show);
+        link.addEventListener("pointerleave", () => tooltip.hide());
+        link.addEventListener("blur", () => tooltip.hide());
+      });
+    }
   })();
 
   function getSystemTheme() {
@@ -66,9 +123,14 @@
   function highlightActiveButton(mode) {
     var container = document.getElementById("beeui-theme-buttons");
     if (!container) return;
-    var buttons = container.querySelectorAll(".beeui-theme-toggle-btn");
+    var buttons = container.querySelectorAll("[data-theme-mode]");
     buttons.forEach(function (btn) {
       var btnMode = btn.getAttribute("data-theme-mode");
+      if (btn.hasAttribute("data-workspace-theme")) {
+        btn.classList.toggle("active", btnMode === mode);
+        btn.setAttribute("aria-pressed", String(btnMode === mode));
+        return;
+      }
       if (btnMode === mode) {
         btn.classList.add("is-active");
       } else {
@@ -123,6 +185,10 @@
     }
   };
 
+  document.querySelectorAll("[data-workspace-theme]").forEach(function (button) {
+    button.addEventListener("click", function () { window.beeuiSetTheme(button.dataset.themeMode); });
+  });
+
   function actionApiPath(name) {
     var body = document.body;
     var prefix = body ? body.getAttribute("data-beeui-route-prefix") || "" : "";
@@ -135,12 +201,48 @@
     return prefix + "/auth/csrf";
   }
 
-  async function requestBoundedAction(name, body) {
+  document.querySelectorAll("[data-account-form]").forEach(function (form) {
+    form.addEventListener("submit", async function (event) {
+      event.preventDefault();
+      if (form.dataset.submitting) return;
+      form.dataset.submitting = "true";
+      try {
+        var response = await fetch(csrfPath(), { credentials: "same-origin", redirect: "error" });
+        if (!response.ok) throw new Error("Session unavailable");
+        var result = await response.json();
+        var token = result.data && result.data.csrf_token;
+        if (!token) throw new Error("Session unavailable");
+        var field = document.createElement("input");
+        field.type = "hidden";
+        field.name = "csrf_token";
+        field.value = token;
+        form.appendChild(field);
+        HTMLFormElement.prototype.submit.call(form);
+      } catch (_) {
+        delete form.dataset.submitting;
+        var alert = form.querySelector("[role=alert]");
+        if (!alert) {
+          alert = document.createElement("p");
+          alert.setAttribute("role", "alert");
+          alert.className = "text-danger mt-2";
+          form.appendChild(alert);
+        }
+        alert.textContent = root.lang === "ru"
+          ? "Сессия недоступна. Обновите страницу." : "Session unavailable. Reload the page.";
+      }
+    });
+  });
+
+  async function requestBoundedAction(name, body, locale) {
     var csrfResponse = await fetch(csrfPath(), { credentials: "same-origin" });
     if (!csrfResponse.ok) throw new Error("CSRF request failed");
     var csrf = await csrfResponse.json();
     var headers = { "Content-Type": "application/json", "X-CSRF-Token": (csrf.data || {}).csrf_token || "" };
-    var response = await fetch(actionApiPath(name), { method: "POST", credentials: "same-origin", headers: headers, body: JSON.stringify(body) });
+    var path = actionApiPath(name);
+    if (locale) path += "?lang=" + encodeURIComponent(locale);
+    var postStarted = performance.now();
+    var response = await fetch(path, { method: "POST", credentials: "same-origin", headers: headers, body: JSON.stringify(body) });
+    if (performance.measure) performance.measure("beeui.action.post", { start: postStarted, end: performance.now() });
     var data = await response.json().catch(function () { return {}; });
     if (!response.ok) {
       var failure = new Error((data.error || {}).message || "Action request failed");
@@ -227,7 +329,7 @@
     }
   }
 
-  function showBoundedActionModal(action, source) {
+  function showBoundedActionModal(action, source, onSuccess) {
     var isDirect = action.flow === "direct_execute";
     var isRussian = document.documentElement.lang.toLowerCase().indexOf("ru") === 0;
     var labels = isRussian ? {
@@ -257,7 +359,7 @@
     root.tabIndex = -1;
     root.setAttribute("role", "dialog");
     root.innerHTML = '<div class="modal-dialog modal-dialog-centered" role="document"><div class="modal-content"><div class="modal-header"><h5 class="modal-title"></h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div><form><div class="modal-body"><div class="text-secondary beeui-action-message"></div><label class="form-check beeui-action-confirmation d-none"><input class="form-check-input" type="checkbox"><span class="form-check-label"></span></label></div><div class="modal-footer"><button type="button" class="btn btn-link link-secondary" data-bs-dismiss="modal"></button><button type="submit" class="btn btn-secondary"></button><button type="button" class="btn btn-primary d-none" disabled></button></div></form></div></div>';
-    root.querySelector(".modal-title").textContent = action.label || labels.action;
+    root.querySelector(".modal-title").textContent = action.modal_title || action.label || labels.action;
     root.querySelector(".btn-close").setAttribute("aria-label", labels.close);
     var form = root.querySelector("form");
     var body = root.querySelector(".modal-body");
@@ -271,7 +373,7 @@
     var actionToken = action.action_id + "-" + String(Date.now()) + "-" + String(Math.random()).slice(2);
     var cancelButton = root.querySelector(".modal-footer [data-bs-dismiss=\"modal\"]");
     root.querySelector(".modal-footer [data-bs-dismiss=\"modal\"]").textContent = labels.cancel;
-    preview.textContent = isDirect ? labels.execute : labels.preview;
+    preview.textContent = isDirect ? action.confirm_label || labels.execute : labels.preview;
     execute.textContent = labels.execute;
     if (isDirect) {
       cancelButton.className = "btn";
@@ -364,7 +466,7 @@
       );
     });
     syncFieldVisibility();
-    if (!fields.length) message.textContent = description;
+    if (!fields.length) message.textContent = (isDirect && action.confirmation) || description;
     var previewPayload = null;
     function currentPayload() {
       var payload = Object.assign({}, action.args || {});
@@ -419,17 +521,24 @@
     function closeOnEscape(event) {
       if (event.key === "Escape") closeModal();
     }
-    root.addEventListener("hidden.bs.modal", function () { root.remove(); });
+    root.addEventListener("hidden.bs.modal", function () {
+      root.remove();
+      if (onSuccess && source && source.isConnected) source.focus();
+    });
     root.querySelectorAll('[data-bs-dismiss="modal"]').forEach(function (dismiss) {
       dismiss.addEventListener("click", closeModal);
     });
     form.addEventListener("submit", function (event) {
       event.preventDefault();
+      if (preview.disabled) return;
       if (!form.reportValidity()) return;
       var payload = currentPayload();
       preview.disabled = true;
       if (isDirect) {
-        requestBoundedAction("execute", { action_id: action.action_id, payload: payload }).then(function (response) {
+        requestBoundedAction("execute", { action_id: action.action_id, payload: payload }, onSuccess ? document.documentElement.lang : undefined).then(function (response) {
+          if (onSuccess) {
+            return Promise.resolve(onSuccess(response)).then(closeModal);
+          }
           closeModal();
           refreshDirectActionTable(root._beeuiActionSource, function (table) {
             if (action.follow_up_action_id) runRenderedFollowUp(table, action, response);
@@ -947,6 +1056,19 @@
       loads.push(loadRuntimeAsset("litepicker-css", prefix + "/vendor/litepicker/litepicker.min.css", true));
       loads.push(loadRuntimeAsset("litepicker", prefix + "/vendor/litepicker/litepicker.min.js", false));
     }
+    if (scopeContains(scope, "[data-managed-terminal]")) {
+      loads.push(Promise.all([
+        loadRuntimeAsset("xterm-css", prefix + "/vendor/xterm/xterm.css?v=5.5.0", true),
+        loadRuntimeAsset("xterm", prefix + "/vendor/xterm/xterm.js?v=5.5.0", false)
+      ]).then(function () { return loadRuntimeAsset("managed-terminal", prefix + "/js/managed_terminal.js?v=7", false); }));
+    }
+    if (scopeContains(scope, "[data-beeui-research]")) {
+      var graphAssets = scopeContains(scope, "[data-graph-canvas]")
+        ? loadRuntimeAsset("cytoscape", prefix + "/vendor/cytoscape/cytoscape.min.js?v=3.35.0", false)
+        : Promise.resolve();
+      loads.push(graphAssets
+        .then(function () { return loadRuntimeAsset("research", prefix + "/js/research.js?v=9", false); }));
+    }
     return Promise.all(loads);
   }
 
@@ -1234,158 +1356,53 @@
     });
   }
 
-  function initChatWorkspace(workspace) {
-    if (workspace.beeuiChatCleanup) return;
-    var composer = JSON.parse(workspace.getAttribute("data-composer") || "null");
-    var refresh = JSON.parse(workspace.getAttribute("data-refresh") || "null");
-    var labels = JSON.parse(workspace.getAttribute("data-labels") || "{}");
-    var errorLabels = JSON.parse(workspace.getAttribute("data-chat-errors") || "{}");
-    var conversational = workspace.getAttribute("data-chat-message-style") === "conversation";
-    function localTime(node) {
-      if (!conversational && !node.hasAttribute("data-execution-time")) return;
-      var date = new Date(node.getAttribute("datetime"));
-      if (!Number.isFinite(date.getTime())) return;
-      node.textContent = new Intl.DateTimeFormat(document.documentElement.lang || "en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
-    }
-    workspace.querySelectorAll("[data-chat-local-time]").forEach(localTime);
-    function actionFailure(error) {
-      return error && Object.prototype.hasOwnProperty.call(errorLabels, error.code) ? errorLabels[error.code] : labels.failed;
-    }
-    var form = workspace.querySelector("[data-chat-composer]");
-    var submit = form.querySelector("button[type=submit]");
-    var notice = workspace.querySelector("[data-chat-notice]");
-    var historyToggle = workspace.querySelector("[data-chat-history-toggle]");
-    var historyHiddenKey = "beeui-chat-history:" + window.location.pathname + ":" + workspace.id;
-    function setHistoryHidden(hidden) {
-      workspace.toggleAttribute("data-chat-history-hidden", hidden);
-      historyToggle.setAttribute("aria-expanded", String(!hidden));
-    }
-    try { setHistoryHidden(sessionStorage.getItem(historyHiddenKey) === "true"); } catch (_) { }
-    historyToggle.addEventListener("click", function () {
-      var hidden = !workspace.hasAttribute("data-chat-history-hidden");
-      setHistoryHidden(hidden);
-      try { sessionStorage.setItem(historyHiddenKey, String(hidden)); } catch (_) { }
-    });
-    var controller = new AbortController();
-    var timer, attempts = 0, failures = 0, fingerprint = "", disposed = false, terminal = false;
-    var inspector = workspace.querySelector("[data-chat-inspector]");
+  function safeUrl(href) {
+    if (typeof href !== "string" || !href.startsWith("/") || href.startsWith("//") || /[\\\u0000-\u001f]/.test(decodeURIComponent(href))) throw new Error("Invalid workspace URL");
+    var path = decodeURIComponent(href.split(/[?#]/)[0]);
+    if (href.length > 2048 || path.indexOf("//") !== -1 || path.split("/").some(function (part) { return part === "." || part === ".."; })) throw new Error("Invalid workspace URL");
+    var url = new URL(href, window.location.origin);
+    if (url.origin !== window.location.origin) throw new Error("Foreign workspace URL");
+    return url;
+  }
+  async function boundedJson(response) {
+    if (!response.ok || !response.body) throw new Error("Workspace request refused");
+    var reader = response.body.getReader(), parts = [], size = 0;
+    try {
+      while (true) {
+        var chunk = await reader.read();
+        if (chunk.done) break;
+        size += chunk.value.byteLength;
+        if (size > 131072) throw new Error("Workspace response limit");
+        parts.push(chunk.value);
+      }
+    } finally { await reader.cancel(); }
+    var bytes = new Uint8Array(size), offset = 0;
+    parts.forEach(function (part) { bytes.set(part, offset); offset += part.byteLength; });
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+  function messageUrl(href) {
+    var url = safeUrl(href), prefix = (document.body.getAttribute("data-beeui-route-prefix") || "").replace(/\/$/, "");
+    return prefix && url.pathname !== prefix && url.pathname.indexOf(prefix + "/") !== 0 ? safeUrl(prefix + href) : url;
+  }
+  function boundedText(value, limit) {
+    return typeof value === "string" && Array.from(value).length <= limit;
+  }
+  function executionCount(value, maximum) {
+    return Number.isInteger(value) && value >= 0 && value <= maximum;
+  }
+  function validExecutionTime(value) {
+    if (!value) return true;
+    var match = /^(\d{4}-\d{2}-\d{2})(?:[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?$/.exec(value);
+    if (!match || match[0] !== value || value.startsWith("0000-") || !Number.isFinite(Date.parse(value))) return false;
+    return new Date(match[1]).toISOString().slice(0, 10) === match[1];
+  }
+
+  function createExecutionInspector(inspector, onClose) {
     var inspectorNotice = inspector.querySelector("[data-inspector-notice]");
     var inspectorSections = Array.from(inspector.querySelectorAll("[data-inspector-section]"));
     var inspectorTable = inspector.querySelector("[data-inspector-table]");
     var inspectorRequest, inspectedId;
-    function safeUrl(href) {
-      if (typeof href !== "string" || !href.startsWith("/") || href.startsWith("//") || /[\\\u0000-\u001f]/.test(decodeURIComponent(href))) throw new Error("Invalid workspace URL");
-      var path = decodeURIComponent(href.split(/[?#]/)[0]);
-      if (href.length > 2048 || path.indexOf("//") !== -1 || path.split("/").some(function (part) { return part === "." || part === ".."; })) throw new Error("Invalid workspace URL");
-      var url = new URL(href, window.location.origin);
-      if (url.origin !== window.location.origin) throw new Error("Foreign workspace URL");
-      return url;
-    }
-    async function boundedJson(response) {
-      if (!response.ok || !response.body) throw new Error("Workspace request refused");
-      var reader = response.body.getReader(), parts = [], size = 0;
-      try {
-        while (true) {
-          var chunk = await reader.read();
-          if (chunk.done) break;
-          size += chunk.value.byteLength;
-          if (size > 131072) throw new Error("Workspace response limit");
-          parts.push(chunk.value);
-        }
-      } finally { await reader.cancel(); }
-      var bytes = new Uint8Array(size), offset = 0;
-      parts.forEach(function (part) { bytes.set(part, offset); offset += part.byteLength; });
-      return JSON.parse(new TextDecoder().decode(bytes));
-    }
-    function messageUrl(href) {
-      var url = safeUrl(href), prefix = (document.body.getAttribute("data-beeui-route-prefix") || "").replace(/\/$/, "");
-      return prefix && url.pathname !== prefix && url.pathname.indexOf(prefix + "/") !== 0 ? safeUrl(prefix + href) : url;
-    }
-    function boundedText(value, limit) {
-      return typeof value === "string" && Array.from(value).length <= limit;
-    }
-    function executionCount(value, maximum) {
-      return Number.isInteger(value) && value >= 0 && value <= maximum;
-    }
-    function validExecutionTime(value) {
-      if (!value) return true;
-      var match = /^(\d{4}-\d{2}-\d{2})(?:[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?$/.exec(value);
-      if (!match || match[0] !== value || value.startsWith("0000-") || !Number.isFinite(Date.parse(value))) return false;
-      return new Date(match[1]).toISOString().slice(0, 10) === match[1];
-    }
-    function executionCard(message) {
-      var result = message.kind === "result";
-      var execution = result ? message.result : message.execution;
-      if (!execution || typeof execution !== "object" || Array.isArray(execution)) {
-        throw new Error("Invalid execution card");
-      }
-      var progress = execution.progress;
-      var tone = execution.tone === undefined ? "secondary" : execution.tone;
-      var outcomeText = execution.outcome === undefined ? "" : execution.outcome;
-      var rows = execution.metrics === undefined ? [] : execution.metrics;
-      if (!message.name || !message.status || !validExecutionTime(message.timestamp) ||
-          !["secondary", "blue", "green", "yellow", "red"].includes(tone) ||
-          !boundedText(outcomeText, 160) ||
-          (execution.duration_ms != null && !executionCount(execution.duration_ms, 10 ** 12)) ||
-          !Array.isArray(rows) || rows.length > 8 ||
-          (result && (progress != null || execution.inspector_href != null)) ||
-          (progress != null && (typeof progress !== "object" || Array.isArray(progress) ||
-            (progress.completed != null && !executionCount(progress.completed, 10 ** 9)) ||
-            (progress.total != null && (!executionCount(progress.total, 10 ** 9) ||
-              progress.total === 0 || progress.completed == null || progress.completed > progress.total))))) {
-        throw new Error("Invalid execution card");
-      }
-      var template = result ? "[data-chat-result-template]" : "[data-chat-execution-template]";
-      var card = workspace.querySelector(template).content.firstElementChild.cloneNode(true);
-      var icons = { green: "check", blue: "loader", yellow: "alert-triangle", red: "x", secondary: "circle-dashed" };
-      card.querySelector("[data-card-tone]").classList.replace("bg-secondary-lt", "bg-" + tone + "-lt");
-      card.querySelector("[data-card-icon]").classList.replace("ti-circle-dashed", "ti-" + icons[tone]);
-      card.setAttribute("data-message-id", message.id);
-      card.querySelector("[data-execution-name]").textContent = message.name;
-      if (result) {
-        var status = card.querySelector("[data-execution-status]");
-        status.classList.replace("bg-secondary-lt", "bg-" + tone + "-lt");
-        status.textContent = message.status;
-        var outcome = card.querySelector("[data-execution-outcome]");
-        outcome.textContent = outcomeText;
-        outcome.hidden = !outcomeText;
-      } else {
-        var description = [message.status];
-        if (outcomeText && outcomeText !== message.status) description.push(outcomeText);
-        card.setAttribute("data-bs-title", description.join(" · "));
-        card.setAttribute("aria-label", [message.name].concat(description).join(" · "));
-      }
-      var time = card.querySelector("[data-execution-time]");
-      time.dateTime = message.timestamp;
-      time.textContent = message.timestamp;
-      time.hidden = !message.timestamp;
-      localTime(time);
-      var duration = card.querySelector("[data-execution-duration]");
-      duration.hidden = execution.duration_ms == null;
-      if (!duration.hidden) duration.textContent = new Intl.NumberFormat(document.documentElement.lang, { maximumFractionDigits: 2 }).format(execution.duration_ms / 1000) + " " + inspector.dataset.durationUnit;
-      var metrics = card.querySelector("[data-execution-metrics]");
-      rows.forEach(function (row) {
-        if (!row || !boundedText(row.label, 80) || !boundedText(row.value, 80)) throw new Error("Invalid execution metric");
-        var group = document.createElement("span");
-        group.textContent = row.label + ": " + row.value;
-        metrics.append(group);
-      });
-      metrics.hidden = !rows.length;
-      var bar = card.querySelector("[data-execution-progress]");
-      bar.hidden = progress == null;
-      if (progress && progress.total != null) {
-        bar.max = progress.total;
-        bar.value = progress.completed;
-      }
-      if (result) {
-        card.href = messageUrl(execution.href).href;
-      } else if (execution.inspector_href != null) {
-        var url = messageUrl(execution.inspector_href);
-        card.dataset.chatInspect = url.pathname + url.search + url.hash;
-        card.disabled = false;
-      }
-      return card;
-    }
+    var inspectorHome = inspector.parentNode;
     function inspectorTableRows(table) {
       if (table == null) return null;
       if (!Array.isArray(table.columns) || table.columns.length < 1 || table.columns.length > 6 ||
@@ -1484,12 +1501,10 @@
         section.querySelector("[data-inspector-empty]").hidden = Boolean(items.length);
       });
     }
-    workspace.addEventListener("click", async function (event) {
-      var button = event.target.closest("[data-chat-inspect]");
-      if (!button || button.disabled || inspectedId) return;
-      var card = button.closest("[data-message-id]");
-      inspectedId = card.dataset.messageId;
-      inspector.querySelector("[data-inspector-title]").textContent = card.querySelector("[data-execution-name]").textContent;
+    async function open(id, title, href, button) {
+      if (inspectedId || !id) return;
+      inspectedId = id;
+      inspector.querySelector("[data-inspector-title]").textContent = title;
       inspectorNotice.textContent = inspector.dataset.loading;
       inspectorNotice.hidden = false;
       inspectorTable.hidden = true;
@@ -1499,12 +1514,13 @@
         section.hidden = true;
         section.querySelector("[data-inspector-rows]").replaceChildren();
       });
+      document.body.append(inspector);
       (window.tabler || window.bootstrap).Modal.getOrCreateInstance(inspector).show(button);
       var request = new AbortController();
       inspectorRequest = request;
       var deadline = setTimeout(function () { request.abort(); }, 10000);
       try {
-        var response = await fetch(safeUrl(button.dataset.chatInspect), {
+        var response = await fetch(safeUrl(href), {
           credentials: "same-origin", cache: "no-store", redirect: "error", signal: request.signal
         });
         var envelope = await boundedJson(response);
@@ -1515,6 +1531,244 @@
       } finally {
         clearTimeout(deadline);
       }
+    }
+    function cancel() {
+      if (inspectorRequest) inspectorRequest.abort();
+      inspectorRequest = null;
+    }
+    inspector.addEventListener("hidden.bs.modal", function () {
+      cancel();
+      var closedId = inspectedId;
+      inspectedId = null;
+      if (inspectorHome.isConnected) inspectorHome.append(inspector);
+      else { (window.tabler || window.bootstrap).Modal.getOrCreateInstance(inspector).dispose(); inspector.remove(); }
+      onClose(closedId);
+    });
+    return { open: open, active: function () { return Boolean(inspectedId); }, cancel: cancel };
+  }
+
+  window.beeuiCreateExecutionInspector = createExecutionInspector;
+
+  function initChatWorkspace(workspace) {
+    if (workspace.beeuiChatCleanup) return;
+    var canvasChat = workspace.closest("[data-canvas-chat]");
+    var composer = JSON.parse(workspace.getAttribute("data-composer") || "null");
+    var refresh = JSON.parse(workspace.getAttribute("data-refresh") || "null");
+    var labels = JSON.parse(workspace.getAttribute("data-labels") || "{}");
+    var errorLabels = JSON.parse(workspace.getAttribute("data-chat-errors") || "{}");
+    var conversational = workspace.getAttribute("data-chat-message-style") === "conversation";
+    function localTime(node) {
+      if (!conversational && !node.hasAttribute("data-execution-time")) return;
+      var date = new Date(node.getAttribute("datetime"));
+      if (!Number.isFinite(date.getTime())) return;
+      node.textContent = new Intl.DateTimeFormat(document.documentElement.lang || "en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+    }
+    workspace.querySelectorAll("[data-chat-local-time]").forEach(localTime);
+    function actionFailure(error) {
+      return error && Object.prototype.hasOwnProperty.call(errorLabels, error.code) ? errorLabels[error.code] : labels.failed;
+    }
+    function mayCarrySecret(value) {
+      return /\b(?:credentials?|login|password|пароль|cookie|bearer|session(?:[ _-]?(?:id|token|value))?)\b|https?:\/\/[^/\s@]+@|(?<![\w:/.-])(?=[A-Za-z0-9._-]*[A-Za-z])[A-Za-z0-9._-]{2,128}:(?=[^\s:/@]*[A-Za-z])[^\s:/@]{2,256}(?![\w:/.-])/i.test(value);
+    }
+    var form = workspace.querySelector("[data-chat-composer]");
+    var submit = form.querySelector("button[type=submit]");
+    var notice = workspace.querySelector("[data-chat-notice]");
+    var historyToggle = workspace.querySelector("[data-chat-history-toggle]");
+    var historyHiddenKey = "beeui-chat-history:" + window.location.pathname + ":" + workspace.id;
+    function setHistoryHidden(hidden) {
+      workspace.toggleAttribute("data-chat-history-hidden", hidden);
+      historyToggle.setAttribute("aria-expanded", String(!hidden));
+    }
+    try { setHistoryHidden(sessionStorage.getItem(historyHiddenKey) === "true"); } catch (_) { }
+    historyToggle.addEventListener("click", function () {
+      var hidden = !workspace.hasAttribute("data-chat-history-hidden");
+      setHistoryHidden(hidden);
+      try { sessionStorage.setItem(historyHiddenKey, String(hidden)); } catch (_) { }
+    });
+    var controller = new AbortController();
+    var timer, attempts = 0, failures = 0, fingerprint = "", disposed = false, terminal = false, pollGeneration = 0;
+    var closeContextModal, deferredRefresh, resultOpen = false, syncingControls = false;
+    var inspector = workspace.querySelector("[data-chat-inspector]");
+    var inspection = createExecutionInspector(inspector, function (id) {
+      focusExecution(workspace, id);
+      if (deferredRefresh) { var pending = deferredRefresh; deferredRefresh = null; pending(); }
+      else if (terminal && refresh) finishPolling(id);
+    });
+    function executionCard(message) {
+      var result = message.kind === "result";
+      var execution = result ? message.result : message.execution;
+      if (!execution || typeof execution !== "object" || Array.isArray(execution)) {
+        throw new Error("Invalid execution card");
+      }
+      var progress = execution.progress;
+      var tone = execution.tone === undefined ? "secondary" : execution.tone;
+      var outcomeText = execution.outcome === undefined ? "" : execution.outcome;
+      var rows = execution.metrics === undefined ? [] : execution.metrics;
+      if (!message.name || !message.status || !validExecutionTime(message.timestamp) ||
+          !["secondary", "blue", "green", "yellow", "red"].includes(tone) ||
+          !boundedText(outcomeText, 160) ||
+          (execution.duration_ms != null && !executionCount(execution.duration_ms, 10 ** 12)) ||
+          !Array.isArray(rows) || rows.length > 8 ||
+          (result && (progress != null || execution.inspector_href != null)) ||
+          (progress != null && (typeof progress !== "object" || Array.isArray(progress) ||
+            (progress.completed != null && !executionCount(progress.completed, 10 ** 9)) ||
+            (progress.total != null && (!executionCount(progress.total, 10 ** 9) ||
+              progress.total === 0 || progress.completed == null || progress.completed > progress.total))))) {
+        throw new Error("Invalid execution card");
+      }
+      var template = result ? "[data-chat-result-template]" : "[data-chat-execution-template]";
+      var card = workspace.querySelector(template).content.firstElementChild.cloneNode(true);
+      var icons = { green: "check", blue: "loader", yellow: "alert-triangle", red: "x", secondary: "circle-dashed" };
+      card.querySelector("[data-card-tone]").classList.replace("bg-secondary-lt", "bg-" + tone + "-lt");
+      card.querySelector("[data-card-icon]").classList.replace("ti-circle-dashed", "ti-" + icons[tone]);
+      card.setAttribute("data-message-id", message.id);
+      card.querySelector("[data-execution-name]").textContent = message.name;
+      {
+        var description = [message.status];
+        if (outcomeText && outcomeText !== message.status) description.push(outcomeText);
+        card.setAttribute("data-bs-title", description.join(" · "));
+        card.setAttribute("aria-label", [message.name].concat(description).join(" · "));
+      }
+      var time = card.querySelector("[data-execution-time]");
+      time.dateTime = message.timestamp;
+      time.textContent = message.timestamp;
+      time.hidden = !message.timestamp;
+      localTime(time);
+      var duration = card.querySelector("[data-execution-duration]");
+      duration.hidden = true;
+      var metrics = card.querySelector("[data-execution-metrics]");
+      rows.forEach(function (row) {
+        if (!row || !boundedText(row.label, 80) || !boundedText(row.value, 80)) throw new Error("Invalid execution metric");
+        var group = document.createElement("span");
+        group.textContent = row.label + ": " + row.value;
+        metrics.append(group);
+      });
+      metrics.hidden = !rows.length;
+      var bar = card.querySelector("[data-execution-progress]");
+      bar.hidden = progress == null;
+      if (progress && progress.total != null) {
+        bar.max = progress.total;
+        bar.value = progress.completed;
+      }
+      if (result) {
+        card.href = messageUrl(execution.href).href;
+      } else if (execution.inspector_href != null) {
+        var url = messageUrl(execution.inspector_href);
+        card.dataset.chatInspect = url.pathname + url.search + url.hash;
+        card.disabled = false;
+      }
+      return card;
+    }
+    workspace.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-chat-inspect]");
+      if (!button || button.disabled) return;
+      var card = button.closest("[data-message-id]");
+      inspection.open(card.dataset.messageId, card.querySelector("[data-execution-name]").textContent, button.dataset.chatInspect, button);
+    });
+    workspace.addEventListener("dblclick", function (event) {
+      var title = event.target.closest("[data-workspace-title-rename]");
+      if (!title || !workspace.contains(title)) return;
+      event.preventDefault();
+      try {
+        var action = JSON.parse(title.getAttribute("data-workspace-title-rename"));
+        var chatRoot = workspace.querySelector("[data-beeui-chat]");
+        if (chatRoot) chatRoot.dispatchEvent(new CustomEvent("beeuiworkspaceaction", { bubbles: true, detail: { action: action, trigger: title } }));
+      } catch (_) {}
+    });
+    function openResultCard(card) {
+      var modal = document.createElement("div"), dialog = document.createElement("div"), content = document.createElement("div");
+      modal.className = "modal modal-blur fade";
+      modal.tabIndex = -1;
+      modal.setAttribute("aria-labelledby", workspace.id + "-result-title");
+      dialog.className = "modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable";
+      content.className = "modal-content";
+      var header = document.createElement("div"), title = document.createElement("h3"), close = document.createElement("button"), body = document.createElement("div");
+      header.className = "modal-header";
+      title.className = "modal-title";
+      title.id = workspace.id + "-result-title";
+      title.textContent = card.querySelector("[data-execution-name]").textContent;
+      close.type = "button";
+      close.className = "btn-close";
+      close.setAttribute("data-bs-dismiss", "modal");
+      close.setAttribute("aria-label", labels.close || "Close");
+      body.className = "modal-body p-0";
+      body.textContent = labels.pending;
+      header.append(title, close);
+      content.append(header, body);
+      dialog.append(content);
+      modal.append(dialog);
+      document.body.append(modal);
+      var control = (window.tabler || window.bootstrap).Modal.getOrCreateInstance(modal);
+      resultOpen = true;
+      var request = new AbortController();
+      var detailUrl;
+      try { detailUrl = messageUrl(card.getAttribute("href") || ""); }
+      catch (_) { detailUrl = null; }
+      var deadline = setTimeout(function () { request.abort(); }, 10000);
+      modal.addEventListener("hidden.bs.modal", function () {
+        clearTimeout(deadline);
+        request.abort();
+        control.dispose();
+        modal.remove();
+        resultOpen = false;
+        if (card.isConnected) card.focus();
+        if (deferredRefresh) { var pending = deferredRefresh; deferredRefresh = null; pending(); }
+      }, { once: true });
+      control.show(card);
+      function unavailable() {
+        var notice = document.createElement("p"), link = document.createElement("a");
+        notice.className = "alert alert-warning m-3 mb-2";
+        notice.setAttribute("role", "alert");
+        notice.textContent = labels.result_failed || labels.failed || "Result unavailable.";
+        if (!detailUrl) { body.replaceChildren(notice); return; }
+        link.className = "btn btn-outline-secondary ms-3 mb-3";
+        link.href = detailUrl.href;
+        link.textContent = labels.open_full_page || "Open full page";
+        body.replaceChildren(notice, link);
+      }
+      function boundedMarkup(response) {
+        var maximum = 1048576;
+        var declared = Number(response.headers.get("content-length"));
+        if (Number.isFinite(declared) && declared > maximum) throw new Error("Result too large");
+        if (!response.body) throw new Error("Result unavailable");
+        var reader = response.body.getReader(), chunks = [], size = 0;
+        return (async function () {
+          try {
+            while (true) {
+              var chunk = await reader.read();
+              if (chunk.done) break;
+              size += chunk.value.byteLength;
+              if (size > maximum) throw new Error("Result too large");
+              chunks.push(chunk.value);
+            }
+          } finally { await reader.cancel(); }
+          var bytes = new Uint8Array(size), offset = 0;
+          chunks.forEach(function (chunk) { bytes.set(chunk, offset); offset += chunk.byteLength; });
+          return new TextDecoder().decode(bytes);
+        })();
+      }
+      if (!detailUrl) { unavailable(); return; }
+      fetch(detailUrl, {
+        credentials: "same-origin", cache: "no-store", redirect: "error", signal: request.signal
+      }).then(function (response) {
+        if (!response.ok) throw new Error("Result unavailable");
+        return boundedMarkup(response);
+      }).then(function (markup) {
+        var parsed = new DOMParser().parseFromString(markup, "text/html");
+        var detail = parsed.querySelector(".beeui-detail-sections") || parsed.querySelector(".page-body");
+        if (!detail) throw new Error("Result unavailable");
+        body.replaceChildren(detail.cloneNode(true));
+      }).catch(function () {
+        if (modal.isConnected) unavailable();
+      }).finally(function () {
+        clearTimeout(deadline);
+      });
+    }
+    workspace.addEventListener("click", function (event) {
+      var card = event.target.closest(".beeui-result-card");
+      if (!card || !workspace.contains(card) || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      openResultCard(card);
     });
     function focusExecution(root, id) {
       var card = Array.from(root.querySelectorAll("[data-chat-messages] [data-message-id]")).find(function (node) {
@@ -1523,19 +1777,18 @@
       var trigger = card && card.matches("[data-chat-inspect]:enabled, .beeui-result-card") && card;
       (trigger || root.querySelector(".beeui-chat-messages")).focus();
     }
-    inspector.addEventListener("hidden.bs.modal", function () {
-      if (inspectorRequest) inspectorRequest.abort();
-      inspectorRequest = null;
-      var closedId = inspectedId;
-      inspectedId = null;
-      focusExecution(workspace, closedId);
-      if (terminal && refresh) finishPolling(closedId);
-    });
-    function refreshWorkspace(url, historyMode, focusId) {
+    function refreshWorkspace(url, historyMode, focusId, replaceCanvas) {
+      function canReplace() {
+        if (!closeContextModal && !resultOpen && !inspection.active()) return true;
+        deferredRefresh = function () { refreshWorkspace(url, historyMode, focusId, replaceCanvas); };
+        submit.disabled = composer.disabled;
+        return false;
+      }
+      if (!canReplace()) return;
       var values = {};
       composer.fields.forEach(function (field) { if (field.type !== "secret") values[field.name] = form.elements.namedItem(field.name).value; });
       submit.disabled = true;
-      replacePageTabs(workspace.closest("[data-beeui-page-tabs-surface]") || workspace, url, historyMode, function (replacement) {
+      replacePageTabs((replaceCanvas && workspace.closest("[data-canvas-workspace]")) || workspace.closest("[data-beeui-page-tabs-surface]") || workspace, url, historyMode, function (replacement) {
         var next = replacement.matches("[data-beeui-chat]") ? replacement : replacement.querySelector("#" + workspace.id + "[data-beeui-chat]");
         var nextComposer = next && JSON.parse(next.getAttribute("data-composer"));
         if (nextComposer) nextComposer.fields.forEach(function (field) {
@@ -1553,7 +1806,116 @@
           }
         });
         if (next && focusId) focusExecution(next, focusId);
+      }, canReplace);
+    }
+    function renderCanvasComposer(next) {
+      if (!next || !next.args || !Array.isArray(next.chips) ||
+          (next.menu && (!Array.isArray(next.menu.items) || next.menu.items.length > 6)) || next.chips.length > 32 ||
+          typeof next.args.case_id !== "string" || typeof next.args.revision !== "string" ||
+          typeof next.args.nonce !== "string") throw new Error("Invalid canvas controls");
+      var chips = document.createDocumentFragment();
+      next.chips.forEach(function (chip) {
+        if (!chip || typeof chip.id !== "string" || typeof chip.label !== "string" || chip.label.length > 256) throw new Error("Invalid canvas chip");
+        var badge = document.createElement("span");
+        badge.className = "badge bg-secondary-lt text-wrap";
+        badge.dataset.chipId = chip.id;
+        badge.append(document.createTextNode(chip.label));
+        [["edit", "ti-pencil"], ["remove", "ti-x"]].forEach(function (entry) {
+          var action = chip[entry[0]];
+          if (!action) return;
+          var button = document.createElement("button"), icon = document.createElement("i");
+          button.type = "button"; button.className = "btn btn-sm btn-icon";
+          button.setAttribute("data-chat-action", JSON.stringify(action));
+          button.setAttribute("aria-label", action.label); button.disabled = action.disabled;
+          icon.className = "ti " + entry[1]; icon.setAttribute("aria-hidden", "true");
+          button.append(icon); badge.append(button);
+        });
+        chips.append(badge);
       });
+      var menuRoot = form.querySelector(".dropdown-menu[role=menu]");
+      var entries = document.createDocumentFragment();
+      (next.menu ? next.menu.items : []).forEach(function (item) {
+        var button = document.createElement("button");
+        button.type = "button"; button.className = "dropdown-item";
+        button.setAttribute("role", "menuitem");
+        if (typeof item === "string") { button.disabled = true; button.textContent = item; }
+        else {
+          if (!item || typeof item.id !== "string" || typeof item.label !== "string" || !item.action) throw new Error("Invalid canvas menu");
+          button.dataset.chatMenu = item.id; button.disabled = item.action.disabled; button.textContent = item.label;
+        }
+        entries.append(button);
+      });
+      if (!menuRoot && next.menu) throw new Error("Canvas menu unavailable");
+      workspace.querySelector("[data-chat-chips]").replaceChildren(chips);
+      if (menuRoot) { menuRoot.replaceChildren(entries); menuRoot.closest(".dropdown").hidden = !next.menu; }
+      composer = next;
+      workspace.setAttribute("data-composer", JSON.stringify(next));
+      var canvasWorkspace = workspace.closest("[data-canvas-workspace]");
+      if (canvasWorkspace) {
+        var previousCaseId = canvasWorkspace.dataset.workspaceCaseId;
+        canvasWorkspace.dataset.workspaceCaseId = next.args.case_id;
+        if (previousCaseId !== next.args.case_id) {
+          canvasWorkspace.dispatchEvent(new CustomEvent("beeuiworkspacecasechange"));
+        }
+      }
+      submit.disabled = composer.disabled;
+    }
+    function canvasControlsHref(caseId) {
+      if (composer.sync_href) {
+        try {
+          var synchronized = messageUrl(composer.sync_href);
+          if (
+            synchronized.searchParams.get("run_id") === caseId &&
+            synchronized.searchParams.get("canvas") === "controls"
+          ) return synchronized.pathname + synchronized.search;
+        } catch (_) {}
+      }
+      var canvasWorkspace = workspace.closest("[data-canvas-workspace]");
+      var url = messageUrl(canvasWorkspace && canvasWorkspace.dataset.workspaceStatusHref);
+      url.searchParams.set("run_id", caseId);
+      url.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+      url.searchParams.set("canvas", "controls");
+      return url.pathname + url.search;
+    }
+    async function syncCanvasControls(caseId) {
+      var projectionUrl = messageUrl(canvasControlsHref(caseId));
+      var start = performance.now();
+      var response;
+      for (var attempt = 0; attempt < 5; attempt += 1) {
+        response = await fetch(projectionUrl, { credentials: "same-origin", cache: "no-store", redirect: "error" });
+        if (response.status !== 409 || attempt === 4) break;
+        await new Promise(function (resolve) { setTimeout(resolve, 100); });
+      }
+      var envelope = await boundedJson(response);
+      var received = performance.now();
+      if (disposed || !workspace.isConnected) throw new Error("Canvas controls unavailable");
+      if (!response.ok || envelope.ok !== true || !envelope.data || !envelope.data.presentation) throw new Error("Canvas controls unavailable");
+      var next = envelope.data.presentation.canvas_composer;
+      if (!next || next.args.case_id !== caseId || next.args.revision !== String(envelope.data.revision)) throw new Error("Stale canvas controls");
+      renderCanvasComposer(next);
+      var canvasRoot = workspace.closest("[data-canvas-workspace]");
+      var caseTitle = canvasRoot && canvasRoot.querySelector("[data-workspace-case-title]");
+      if (caseTitle && typeof envelope.data.display_title === "string" && envelope.data.display_title.length <= 160 && caseTitle.textContent.trim() !== envelope.data.display_title) {
+        if (canvasRoot.beeuiRefreshCaseHeader) canvasRoot.beeuiRefreshCaseHeader();
+      }
+      setPolling(envelope.data.presentation.canvas_refresh);
+      if (performance.measure) {
+        performance.measure("beeui.canvas.projection", { start: start, end: received });
+        performance.measure("beeui.canvas.dom", { start: received, end: performance.now() });
+      }
+    }
+    function setPolling(next) {
+      pollGeneration += 1;
+      clearTimeout(timer);
+      controller.abort();
+      controller = new AbortController();
+      refresh = next && typeof next.href === "string" && Number.isInteger(next.interval_ms) &&
+        Number.isInteger(next.max_attempts) && next.interval_ms >= 250 && next.max_attempts > 0
+        ? next : null;
+      attempts = 0;
+      failures = 0;
+      terminal = !refresh;
+      if (refresh && !disposed) poll(pollGeneration);
     }
     function actionResult(action, response, preserveDraft) {
       if (response.ok !== true) throw new Error("Action refused");
@@ -1567,11 +1929,24 @@
         url = safeUrl(action.navigate.href);
         url.searchParams.set(action.navigate.param, value);
       }
+      var caseId = response.data && response.data.case_id;
+      if (canvasChat && action.navigate && caseId) {
+        var changedCase = action.args[action.navigate.result_key] !== caseId;
+        syncingControls = true; submit.disabled = true;
+        return syncCanvasControls(caseId).then(function () {
+          if (changedCase) refreshWorkspace(url, "push");
+          else window.history.pushState({}, "", url.href);
+          syncingControls = false;
+        }).catch(function () {
+          notice.textContent = labels.failed;
+          syncingControls = false;
+        });
+      }
       if (preserveDraft) refreshWorkspace(url, "replace");
       else window.location.assign(url.href);
     }
-    function contextAction(action, kind) {
-      if (!action || action.disabled || disposed) return;
+    function contextAction(action, kind, trigger) {
+      if (!action || action.disabled || disposed || closeContextModal || syncingControls) return;
       var container = workspace.querySelector("[data-chat-forms]");
       container.replaceChildren();
       if (kind === "file") {
@@ -1610,11 +1985,25 @@
       var header = document.createElement("div"); header.className = "modal-header"; header.append(heading);
       body.className = "modal-body"; footer.className = "modal-footer";
       if (action.confirmation) { var confirmation = document.createElement("p"); confirmation.textContent = action.confirmation; body.append(confirmation); }
-      contextForm.append(header, body, footer); dialog.append(contextForm); modal.append(dialog); container.append(modal);
+      contextForm.append(header, body, footer); dialog.append(contextForm); modal.append(dialog);
+      document.body.append(modal);
       var modalControl = (window.tabler || window.bootstrap).Modal.getOrCreateInstance(modal);
-      var trigger = document.activeElement;
-      modal.addEventListener("hidden.bs.modal", function () { contextForm.reset(); modalControl.dispose(); modal.remove(); if (trigger && trigger.isConnected) trigger.focus(); if (terminal && refresh) poll(); }, { once: true });
+      var saved = false;
+      closeContextModal = function () { modalControl.hide(); };
+      modal.addEventListener("hidden.bs.modal", function () {
+        closeContextModal = null;
+        var pending = deferredRefresh;
+        deferredRefresh = null;
+        contextForm.reset();
+        modalControl.dispose();
+        modal.remove();
+        if (disposed) return;
+        if (trigger && trigger.isConnected) trigger.focus();
+        if (pending) pending();
+        else if (!saved && terminal && refresh) finishPolling();
+      }, { once: true });
       contextForm.setAttribute("aria-label", action.label);
+      var conditionalFields = [];
       action.fields.forEach(function (field) {
         var group = document.createElement("div"), label = document.createElement("label");
         group.className = "mb-2"; label.className = "form-label"; label.textContent = field.label;
@@ -1630,7 +2019,21 @@
         var inherited = field.inherit === true && source && source.type !== "secret" && form.elements.namedItem(field.name);
         if (field.type !== "secret") input.value = inherited ? inherited.value : field.value;
         group.append(label, input); body.append(group);
+        if (field.visible_when) conditionalFields.push({ field: field, group: group, input: input });
       });
+      function updateConditionalFields() {
+        conditionalFields.forEach(function (entry) {
+          var visible = Object.keys(entry.field.visible_when).every(function (name) {
+            var source = contextForm.elements.namedItem(name);
+            return source && entry.field.visible_when[name].includes(source.value);
+          });
+          entry.group.hidden = !visible;
+          entry.input.required = visible && entry.field.required;
+          if (!visible && entry.input.type === "password") entry.input.value = "";
+        });
+      }
+      contextForm.addEventListener("change", updateConditionalFields);
+      updateConditionalFields();
       var save = document.createElement("button"), cancel = document.createElement("button");
       save.type = "submit"; save.className = "btn btn-primary btn-sm"; save.textContent = action.label;
       cancel.type = "button"; cancel.className = "btn btn-sm"; cancel.textContent = labels.close || actionLabels().cancel;
@@ -1638,15 +2041,19 @@
       var actionError = document.createElement("p"); actionError.className = "text-danger"; actionError.setAttribute("role", "alert"); body.append(actionError);
       footer.append(cancel, save);
       modal.addEventListener("shown.bs.modal", function () { if (contextForm.elements.length) contextForm.elements[0].focus(); }, { once: true });
-      modalControl.show();
+      modalControl.show(trigger);
       contextForm.addEventListener("submit", function (event) {
         event.preventDefault();
         if (!contextForm.reportValidity() || save.disabled) return;
         var payload = Object.assign({}, action.args);
         action.fields.forEach(function (field) { payload[field.name] = contextForm.elements.namedItem(field.name).value; });
         save.disabled = true;
-        requestBoundedAction("execute", { action_id: action.action_id, payload: payload }).then(function (response) {
-          contextForm.reset(); modalControl.hide(); actionResult(action, response, true);
+        requestBoundedAction("execute", { action_id: action.action_id, payload: payload }, document.documentElement.lang).then(function (response) {
+          if (disposed) return;
+          if (response.ok !== true) throw new Error("Action refused");
+          saved = true;
+          modalControl.hide();
+          actionResult(action, response, true);
         }).catch(function (error) { actionError.textContent = actionFailure(error); }).finally(function () {
           action.fields.forEach(function (field) { if (field.type === "secret") { contextForm.elements.namedItem(field.name).value = ""; delete payload[field.name]; } });
           save.disabled = false;
@@ -1654,17 +2061,24 @@
       });
       if (kind === "action" && !action.fields.length) contextForm.requestSubmit();
     }
-    workspace.querySelectorAll("[data-chat-menu]").forEach(function (button) {
-      button.addEventListener("click", function () {
-        var item = composer.menu.items.find(function (entry) { return entry.id === button.getAttribute("data-chat-menu"); });
-        if (item) contextAction(item.action, item.kind);
-      });
+    workspace.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-chat-menu]");
+      if (!button || !workspace.contains(button) || button.disabled || !composer.menu) return;
+      var item = composer.menu.items.find(function (entry) { return entry.id === button.getAttribute("data-chat-menu"); });
+      if (item) {
+        var parent = button.closest(".dropdown");
+        contextAction(item.action, item.kind, parent ? parent.querySelector("[data-bs-toggle=dropdown]") : button);
+      }
     });
     workspace.addEventListener("click", function (event) {
       var button = event.target.closest("[data-chat-action]");
       if (!button || !workspace.contains(button) || button.disabled) return;
       var action = JSON.parse(button.getAttribute("data-chat-action"));
-      contextAction(action, button.hasAttribute("data-chat-message-action") && !action.fields.length ? "action" : "form");
+      contextAction(action, button.hasAttribute("data-chat-message-action") && !action.fields.length ? "action" : "form", button);
+    });
+    workspace.addEventListener("beeuiworkspaceaction", function (event) {
+      var detail = event.detail || {};
+      if (detail.action && typeof detail.action === "object") contextAction(detail.action, "form", detail.trigger || submit);
     });
     var executionTooltip = (window.tabler || window.bootstrap || {}).Tooltip;
     function cardTooltips(scope, dispose) {
@@ -1678,6 +2092,7 @@
     function renderMessages(messages) {
       if (!Array.isArray(messages) || messages.length > 100) throw new Error("Invalid messages");
       messages = messages.map(function (message) {
+        if (canvasChat && message) message = { ...message, actions: [] };
         return message && ["execution", "result"].includes(message.kind)
           ? { text: "", timestamp: "", ...message }
           : message;
@@ -1689,6 +2104,7 @@
         if (message.links != null && (!Array.isArray(message.links) || message.links.length > 8)) throw new Error("Invalid message links");
         (message.links || []).forEach(function (link) { if (!link || typeof link.label !== "string" || link.label.length > 256) throw new Error("Invalid message link"); safeUrl(link.href); });
         if (message.actions != null && (!Array.isArray(message.actions) || message.actions.length > 3)) throw new Error("Invalid message actions");
+        if (message.menu_action != null && (typeof message.menu_action !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(message.menu_action))) throw new Error("Invalid menu action");
         (message.actions || []).forEach(function (action) {
           if (!action || typeof action.action_id !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(action.action_id) || typeof action.label !== "string" || action.label.length > 256 || typeof action.disabled !== "boolean" || !action.args || typeof action.args !== "object" || Array.isArray(action.args) || Object.keys(action.args).length > 10 || !Array.isArray(action.fields) || action.fields.length > 8 || JSON.stringify(action).length > 32768) throw new Error("Invalid message action");
           Object.keys(action.args).forEach(function (key) { if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(key) || typeof action.args[key] !== "string" || action.args[key].length > 4096) throw new Error("Invalid message argument"); });
@@ -1712,6 +2128,15 @@
         if (message.status && !conversational) { var status = document.createElement("span"); status.className = "badge bg-secondary-lt"; status.textContent = message.status; title.append(status); }
         body.className = "chat-bubble-body"; body.textContent = message.text;
         bubble.append(title, body);
+        var menuItem = composer.menu && composer.menu.items.find(function (item) { return item.id === message.menu_action && item.kind === "form" && !item.action.disabled; });
+        if (menuItem) {
+          var open = document.createElement("button");
+          open.type = "button";
+          open.className = "btn btn-sm mt-2";
+          open.dataset.chatMenu = menuItem.id;
+          open.textContent = menuItem.label;
+          bubble.append(open);
+        }
         if (message.details) { var details = document.createElement("details"), summary = document.createElement("summary"), detail = document.createElement("div"); details.className = "mt-2"; details.setAttribute("data-chat-message-details", ""); details.open = expandedDetails.has(message.id); summary.textContent = message.details_label; detail.className = "small text-secondary text-break"; detail.textContent = message.details; details.append(summary, detail); bubble.append(details); }
         if (message.links && message.links.length) { var navigation = document.createElement("nav"); navigation.className = "d-flex flex-wrap gap-2 mt-2"; navigation.setAttribute("aria-label", message.text); message.links.forEach(function (link) { var a = document.createElement("a"); a.href = messageUrl(link.href).href; a.textContent = link.label; navigation.append(a); }); bubble.append(navigation); }
         if (message.actions && message.actions.length) { var actions = document.createElement("div"); actions.className = "d-flex flex-wrap gap-2 mt-2"; message.actions.forEach(function (action) { var button = document.createElement("button"); button.type = "button"; button.className = "btn btn-sm"; button.textContent = action.label; button.disabled = action.disabled; button.setAttribute("data-chat-message-action", ""); var bound = Object.assign({}, action); if (action.redirect) bound.redirect = messageUrl(action.redirect).pathname + messageUrl(action.redirect).search + messageUrl(action.redirect).hash; if (action.navigate) bound.navigate = Object.assign({}, action.navigate, { href: messageUrl(action.navigate.href).pathname + messageUrl(action.navigate.href).search + messageUrl(action.navigate.href).hash }); button.setAttribute("data-chat-action", JSON.stringify(bound)); actions.append(button); }); bubble.append(actions); }
@@ -1726,7 +2151,7 @@
       cardTooltips(root, true);
       root.replaceChildren.apply(root, nodes);
       cardTooltips(root, false);
-      if (focusedCard && !inspectedId) {
+      if (focusedCard && !inspection.active()) {
         var card = nodes.find(function (node) { return node.dataset.messageId === focusedCard.dataset.messageId; });
         var button = card && card.matches("[data-chat-inspect]:enabled, .beeui-result-card") && card;
         (button || scroll).focus({ preventScroll: true });
@@ -1813,24 +2238,45 @@
       primary.focus();
     });
     function finishPolling(focusId) {
-      if (inspectedId || workspace.querySelector("[data-chat-forms] form")) return;
-      var draft = form.querySelector("textarea");
-      if (focusId || (draft && draft.value)) {
-        refreshWorkspace(new URL(window.location.href), "none", focusId);
-      } else {
-        window.location.reload();
-      }
+      if (inspection.active() || closeContextModal) return;
+      refreshWorkspace(new URL(window.location.href), "none", focusId);
     }
-    async function poll() {
-      if (!workspace.isConnected || controller.signal.aborted || attempts >= refresh.max_attempts) return;
-      if (document.hidden) { timer = setTimeout(poll, refresh.interval_ms); return; }
+    async function poll(generation) {
+      if (generation !== pollGeneration || !refresh || !workspace.isConnected || controller.signal.aborted || attempts >= refresh.max_attempts) return;
+      if (document.hidden) { timer = setTimeout(function () { poll(generation); }, refresh.interval_ms); return; }
       attempts += 1;
       var deadline = setTimeout(function () { notice.textContent = labels.failed; controller.abort(); }, 15000);
       try {
-        var response = await fetch(safeUrl(refresh.href), { credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal });
+        var pollUrl = safeUrl(refresh.href);
+        var graphSection = canvasChat && canvasChat.closest("[data-canvas-workspace]").querySelector("[data-graph-workspace]");
+        var response = await fetch(pollUrl, { credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal });
         var envelope = await boundedJson(response);
         var data = envelope && envelope.data && envelope.data.presentation;
         if (envelope.ok !== true || !data || typeof data.state !== "string" || data.state.length > 80 || typeof data.complete !== "boolean" || !Array.isArray(data.values) || data.values.length > 12) throw new Error("Invalid workspace projection");
+        var canvasRoot = canvasChat && canvasChat.closest("[data-canvas-workspace]");
+        if (canvasRoot && typeof envelope.data.display_title === "string" && envelope.data.display_title.length <= 160) {
+          var caseTitle = canvasRoot.querySelector("[data-workspace-case-title]");
+          if (caseTitle && caseTitle.textContent !== envelope.data.display_title) {
+            if (canvasRoot.beeuiRefreshCaseHeader) {
+              caseTitle.disabled = true;
+              caseTitle.setAttribute("aria-busy", "true");
+              canvasRoot.beeuiRefreshCaseHeader();
+            }
+          }
+        }
+        if (graphSection && data.canvas_graph) {
+          try {
+            if (typeof graphSection.beeuiUpdateGraph === "function") graphSection.beeuiUpdateGraph(data.canvas_graph);
+            else graphSection.beeuiPendingGraph = data.canvas_graph;
+          } catch (_) {
+            var graphStatus = graphSection.querySelector("[data-graph-runtime-status]");
+            if (graphStatus) {
+              graphStatus.hidden = false;
+              graphStatus.dataset.graphFailure = "projection_render_failed";
+              graphStatus.textContent = document.documentElement.lang === "ru" ? "Граф временно недоступен." : "Graph is temporarily unavailable.";
+            }
+          }
+        }
         renderContext(data.context);
         renderMessages(data.messages);
         workspace.querySelector("[data-chat-state]").textContent = data.state;
@@ -1844,16 +2290,24 @@
         if (data.complete) {
           terminal = true;
           notice.textContent = "";
-          finishPolling();
+          if (canvasChat && composer.args.case_id) {
+            syncingControls = true; submit.disabled = true;
+            try { await syncCanvasControls(composer.args.case_id); }
+            catch (_) { notice.textContent = labels.failed; }
+            finally {
+              syncingControls = false;
+              if (!disposed && workspace.isConnected) submit.disabled = composer.disabled;
+            }
+          } else finishPolling();
           return;
         }
-        notice.textContent = labels.pending;
+        notice.textContent = "";
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || generation !== pollGeneration) return;
         notice.textContent = labels.failed;
         if (++failures >= 5) return;
       } finally { clearTimeout(deadline); }
-      timer = setTimeout(poll, refresh.interval_ms);
+      if (generation === pollGeneration && refresh) timer = setTimeout(function () { poll(generation); }, refresh.interval_ms);
     }
     workspace.querySelectorAll("[data-chat-select-option]").forEach(function (button) {
       button.addEventListener("click", function () {
@@ -1886,7 +2340,7 @@
     }
     form.addEventListener("submit", function (event) {
       event.preventDefault();
-      if (submit.disabled || composer.disabled) return;
+      if (submit.disabled || composer.disabled || syncingControls) return;
       composer.fields.forEach(function (field) {
         var input = form.elements.namedItem(field.name);
         if (!input || typeof input.setCustomValidity !== "function") return;
@@ -1911,44 +2365,982 @@
       submit.disabled = true;
       clearTimeout(timer);
       controller.abort();
-      notice.textContent = labels.pending;
+      notice.textContent = "";
+      var headerWorkspace = canvasChat && workspace.closest("[data-canvas-workspace]");
+      var headerTitle = headerWorkspace && headerWorkspace.querySelector("[data-workspace-case-title][data-workspace-title-rename]");
+      if (headerTitle) {
+        headerTitle.disabled = true;
+        headerTitle.setAttribute("aria-busy", "true");
+      }
       var payload = Object.assign({}, composer.args);
       composer.fields.forEach(function (field) { payload[field.name] = form.elements.namedItem(field.name).value; });
-      requestBoundedAction("execute", { action_id: composer.action_id, payload: payload }).then(function (response) {
+      var messageInput = form.elements.namedItem("message");
+      var sentMessage = messageInput && messageInput.value;
+      var pendingBubble = null;
+      if (sentMessage && messageInput.tagName === "TEXTAREA") {
+        pendingBubble = document.createElement("div");
+        pendingBubble.className = "chat-bubble chat-bubble-me";
+        pendingBubble.setAttribute("data-chat-pending", "");
+        var pendingBody = document.createElement("div");
+        pendingBody.className = "chat-bubble-body";
+        pendingBody.textContent = composer.redact_pending && mayCarrySecret(sentMessage)
+          ? (labels.pending || "Pending")
+          : sentMessage;
+        pendingBubble.append(pendingBody);
+        workspace.querySelector("[data-chat-messages]").append(pendingBubble);
+        var scroll = workspace.querySelector(".beeui-chat-messages");
+        scroll.scrollTop = scroll.scrollHeight;
+        messageInput.value = "";
+        messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+        pageTabDrafts.delete(pageTabsDraftKey(workspace.closest("[data-beeui-page-tabs-surface]") || workspace, pageTabState.currentUrl));
+      }
+      if (messageInput && composer.sensitive) {
+        messageInput.value = "";
+        messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+        pageTabDrafts.delete(pageTabsDraftKey(workspace.closest("[data-beeui-page-tabs-surface]") || workspace, pageTabState.currentUrl));
+      }
+      requestBoundedAction("execute", { action_id: composer.action_id, payload: payload }, document.documentElement.lang).then(function (response) {
         if (disposed) return;
-        if (response.ok !== true) throw new Error("Action refused");
+        if (response.ok !== true) {
+          var rejected = new Error("Action refused");
+          rejected.code = response.error && response.error.code;
+          throw rejected;
+        }
+        var acceptedMessage = response.data && response.data.accepted_message;
+        if (pendingBubble && typeof acceptedMessage === "string" && acceptedMessage.length <= 2048) {
+          pendingBubble.querySelector(".chat-bubble-body").textContent = acceptedMessage;
+          pendingBubble.removeAttribute("data-chat-pending");
+        }
         if (composer.navigate) {
           var value = response.data && response.data[composer.navigate.result_key];
           if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(value)) throw new Error("Invalid result identity");
           var url = safeUrl(composer.navigate.href);
           url.searchParams.set(composer.navigate.param, value);
-          window.location.assign(url.href);
-        } else { window.location.reload(); }
-      }).catch(function (error) { if (!disposed) { notice.textContent = actionFailure(error); submit.disabled = false; controller = new AbortController(); if (refresh) { attempts = 0; poll(); } } });
+          if (canvasChat) {
+            var changedCase = composer.args[composer.navigate.result_key] !== value;
+            syncingControls = true; submit.disabled = true;
+            syncCanvasControls(value).then(function () {
+              if (changedCase) refreshWorkspace(url, "push", null, true);
+              else {
+                window.history.pushState({}, "", url.href);
+                if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
+              }
+            }).catch(function () {
+              notice.textContent = labels.failed;
+              if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
+            }).finally(function () {
+              syncingControls = false;
+              submit.disabled = composer.disabled;
+            });
+          } else refreshWorkspace(url, "push");
+        } else {
+          if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
+          refreshWorkspace(new URL(window.location.href), "none");
+        }
+      }).catch(function (error) { if (!disposed) {
+        if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
+        var definitelyRejected = error && [
+          "input_not_saved",
+          "login_approval_required",
+          "login_post_approval_required"
+        ].includes(error.code);
+
+        if (definitelyRejected) {
+          if (pendingBubble) pendingBubble.remove();
+        } else if (messageInput && sentMessage && !composer.sensitive && !messageInput.value) {
+          messageInput.value = sentMessage;
+          messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+          if (pendingBubble) pendingBubble.remove();
+        } else if (pendingBubble) {
+          pendingBubble.setAttribute("data-chat-send-uncertain", "");
+        }
+
+        notice.textContent = actionFailure(error) + (
+          sentMessage && !definitelyRejected
+            ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+              ? " Проверьте историю перед повторной отправкой: результат мог быть сохранён."
+              : " Check the history before sending again: the message may have been saved.")
+            : ""
+        );
+        submit.disabled = false; controller = new AbortController();
+      } });
     });
     workspace.beeuiChatCleanup = function () {
       disposed = true;
+      if (closeContextModal) closeContextModal();
       clearTimeout(timer);
       controller.abort();
-      if (inspectorRequest) inspectorRequest.abort();
-      inspectorRequest = null;
+      inspection.cancel();
       cardTooltips(workspace, true);
       window.removeEventListener("pagehide", workspace.beeuiChatCleanup);
     };
     window.addEventListener("pagehide", workspace.beeuiChatCleanup, { once: true });
-    if (refresh) poll();
+    if (refresh) {
+      pollGeneration += 1;
+      poll(pollGeneration);
+    }
+  }
+
+  function initCanvasChat(chat) {
+    var dock = chat.querySelector("[data-canvas-chat-dock]");
+    var icon = dock.querySelector("i");
+    var sizeKey = "beeui-canvas-chat-size:" + location.pathname + ":" + chat.closest("[data-canvas-workspace]").id;
+    function applySize(width, height) {
+      var bounds = chat.parentElement.getBoundingClientRect();
+      if (Number.isFinite(width)) chat.style.setProperty("--beeui-user-chat-width", Math.max(200, Math.min(width, bounds.width - 16)) + "px");
+      if (Number.isFinite(height)) chat.style.setProperty("--beeui-user-chat-height", Math.max(160, Math.min(height, bounds.height - 16)) + "px");
+    }
+    try {
+      var savedSize = JSON.parse(localStorage.getItem(sizeKey));
+      if (savedSize) applySize(savedSize.width, savedSize.height);
+    } catch (_) {}
+    chat.querySelectorAll("[data-chat-resize]").forEach(function (handle) {
+      handle.addEventListener("pointerdown", function (event) {
+        if (event.button !== 0 || chat.dataset.mode === "compact") return;
+        event.preventDefault();
+        var rect = chat.getBoundingClientRect(), startX = event.clientX, startY = event.clientY;
+        var edge = handle.dataset.chatResize;
+        handle.setPointerCapture(event.pointerId);
+        function move(e) {
+          var dx = e.clientX - startX;
+          var factor = chat.dataset.mode === "docked" ? 1 : 2;
+          applySize(edge === "top" ? rect.width : rect.width + (edge === "left" ? -dx : dx) * factor,
+            edge === "top" ? rect.height - (e.clientY - startY) : rect.height);
+        }
+        function end() {
+          handle.removeEventListener("pointermove", move);
+          handle.removeEventListener("pointerup", end);
+          handle.removeEventListener("pointercancel", end);
+          try { localStorage.setItem(sizeKey, JSON.stringify({ width: parseFloat(chat.style.getPropertyValue("--beeui-user-chat-width")), height: parseFloat(chat.style.getPropertyValue("--beeui-user-chat-height")) })); } catch (_) {}
+        }
+        handle.addEventListener("pointermove", move);
+        handle.addEventListener("pointerup", end);
+        handle.addEventListener("pointercancel", end);
+      });
+    });
+    var overlays = ".modal.show, .modal-backdrop, .offcanvas.show, .offcanvas.showing, " +
+      ".offcanvas-backdrop, .dropdown-menu.show, .popover.show";
+    function place(mode) {
+      var docked = mode === "docked";
+      var label = docked ? dock.dataset.centerLabel : dock.dataset.dockLabel;
+      chat.dataset.mode = mode;
+      dock.setAttribute("aria-label", label);
+      dock.title = label;
+      icon.classList.toggle("ti-layout-sidebar-right", !docked);
+      icon.classList.toggle("ti-arrows-horizontal", docked);
+    }
+    dock.addEventListener("click", function () {
+      place(chat.dataset.mode === "docked" ? "expanded" : "docked");
+    });
+    chat.addEventListener("click", function (event) {
+      if (chat.dataset.mode !== "compact" || event.defaultPrevented ||
+          event.target.closest("a, button, input, select, textarea, label, summary, [contenteditable=true]")) return;
+      place("expanded");
+    });
+    chat.addEventListener("focusin", function (event) {
+      if (chat.dataset.mode === "compact" && event.target.matches("textarea[name=message]")) {
+        place("expanded");
+      }
+    });
+    chat.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && !event.defaultPrevented && chat.dataset.mode === "expanded" &&
+          !event.target.closest(".modal, .offcanvas, .dropdown-menu") &&
+          !document.querySelector(overlays)) {
+        event.stopPropagation();
+        place("compact");
+        dock.focus();
+      }
+    });
+    function outsideClick(event) {
+      if (chat.dataset.mode !== "expanded" || event.detail === 0 ||
+          chat.contains(event.target) || document.querySelector(overlays)) return;
+      var focused = document.activeElement;
+      place("compact");
+      if (chat.contains(focused) && !focused.getClientRects().length) dock.focus();
+    }
+    document.addEventListener("click", outsideClick, true);
+    return function () { document.removeEventListener("click", outsideClick, true); };
+  }
+
+  function initCanvasWorkspace(workspace) {
+    if (workspace.dataset.initialized) return;
+    workspace.dataset.initialized = "true";
+    var bootstrap = !workspace.dataset.workspaceCaseId;
+    var createButton = workspace.querySelector("[data-workspace-new-case]");
+    var caseError = workspace.querySelector("[data-workspace-case-error]");
+    function showCaseError(message) {
+      if (!caseError) return;
+      caseError.textContent = message;
+      caseError.hidden = !message;
+    }
+    function createCase() {
+      if (createButton.disabled) return;
+      var action;
+      try { action = JSON.parse(createButton.getAttribute("data-workspace-new-case")); } catch (_) { return; }
+      if (!action || typeof action.action_id !== "string" || !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(action.action_id) || !action.args) return;
+      createButton.disabled = true;
+      showCaseError("");
+      var status = workspace.querySelector("[data-workspace-bootstrap-status]");
+      if (status) status.hidden = false;
+      if (bootstrap) createButton.hidden = true;
+      requestBoundedAction("execute", { action_id: action.action_id, payload: action.args }, document.documentElement.lang).then(function (response) {
+        var caseId = response && response.ok === true && response.data && response.data.case_id;
+        if (typeof caseId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(caseId)) throw new Error("Invalid Case identity");
+        var url = new URL(window.location.href);
+        var lang = url.searchParams.get("lang");
+        url.search = "";
+        url.searchParams.set("run_id", caseId);
+        if (lang) url.searchParams.set("lang", lang);
+        url.hash = "";
+        if (bootstrap) window.location.replace(url.href);
+        else window.location.assign(url.href);
+      }).catch(function () {
+        createButton.disabled = false;
+        createButton.hidden = false;
+        if (status) status.hidden = true;
+        showCaseError(document.documentElement.lang === "ru" ? "Не удалось создать кейс." : "Could not create Case.");
+        if (bootstrap) createButton.focus();
+      });
+    }
+    if (createButton) createButton.addEventListener("click", createCase);
+    if (bootstrap) {
+      if (createButton) createCase();
+      return;
+    }
+    var chat = workspace.querySelector("[data-canvas-chat]");
+    var cleanupChat = chat && initCanvasChat(chat);
+    var panels = workspace.querySelector("[data-workspace-panels]");
+    var tools = Array.from(workspace.querySelectorAll("[data-workspace-tool]"));
+    var pendingRename;
+    var caseMenu = workspace.querySelector("[data-workspace-case-menu]");
+    var closeRowOverlay = null;
+    workspace.addEventListener("click", function (event) {
+      var toggle = event.target.closest("[data-workspace-row-toggle]");
+      if (!toggle || !workspace.contains(toggle)) return;
+      event.preventDefault(); event.stopPropagation();
+      if (closeRowOverlay) {
+        var same = toggle.getAttribute("aria-expanded") === "true";
+        closeRowOverlay();
+        if (same) return;
+      }
+      var parent = toggle.parentElement, menu = parent.querySelector(".dropdown-menu");
+      if (!menu) return;
+      var listeners = new AbortController(), observer;
+      var options = { signal: listeners.signal };
+      function close(focus) {
+        if (!closeRowOverlay) return;
+        closeRowOverlay = null;
+        listeners.abort(); observer.disconnect();
+        menu.classList.remove("show", "beeui-workspace-row-overlay");
+        menu.style.removeProperty("left"); menu.style.removeProperty("top");
+        if (parent.isConnected) parent.append(menu); else menu.remove();
+        toggle.setAttribute("aria-expanded", "false");
+        if (focus !== false && toggle.isConnected) toggle.focus({ preventScroll: true });
+      }
+      closeRowOverlay = close;
+      document.body.append(menu);
+      menu.classList.add("show", "beeui-workspace-row-overlay");
+      toggle.setAttribute("aria-expanded", "true");
+      var anchor = toggle.getBoundingClientRect(), rect = menu.getBoundingClientRect(), margin = 8;
+      var left = anchor.right + rect.width <= window.innerWidth - margin ? anchor.right : anchor.left - rect.width;
+      var top = anchor.top + rect.height <= window.innerHeight - margin ? anchor.top : anchor.top - rect.height;
+      menu.style.left = Math.max(margin, Math.min(left, window.innerWidth - rect.width - margin)) + "px";
+      menu.style.top = Math.max(margin, Math.min(top, window.innerHeight - rect.height - margin)) + "px";
+      var firstAction = menu.querySelector("button:not(:disabled)");
+      if (firstAction) firstAction.focus({ preventScroll: true });
+      menu.addEventListener("click", function (click) {
+        var action = click.target.closest("[data-workspace-rename], [data-workspace-delete]");
+        if (!action || action.disabled) return;
+        click.stopPropagation(); close(false); action.click();
+      }, options);
+      document.addEventListener("pointerdown", function (outside) {
+        if (!menu.contains(outside.target) && !toggle.contains(outside.target)) close();
+      }, options);
+      window.addEventListener("keydown", function (keyEvent) {
+        if (keyEvent.key === "Escape") { keyEvent.preventDefault(); keyEvent.stopImmediatePropagation(); close(); }
+      }, { signal: listeners.signal, capture: true });
+      var scrollList = workspace.querySelector("[data-workspace-case-list]");
+      var listTop = scrollList && scrollList.scrollTop, scrollX = window.scrollX, scrollY = window.scrollY;
+      window.addEventListener("scroll", function (scrollEvent) {
+        if ((scrollEvent.target === scrollList && scrollList.scrollTop !== listTop) || window.scrollX !== scrollX || window.scrollY !== scrollY) close();
+      }, { signal: listeners.signal, capture: true });
+      window.addEventListener("resize", function () { close(); }, options);
+      window.addEventListener("pagehide", function () { close(false); }, options);
+      observer = new MutationObserver(function () { if (!workspace.isConnected || !parent.isConnected) close(false); });
+      observer.observe(document.body, { childList: true, subtree: true });
+    }, true);
+    workspace.addEventListener("click", function (event) {
+      var trigger = event.target.closest("[data-workspace-case-item] a, [data-workspace-new-case], [data-workspace-rename], [data-workspace-delete]");
+      if (!trigger || !pendingRename) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      pendingRename().then(function (saved) {
+        if (saved && trigger.isConnected) trigger.click();
+      });
+    }, true);
+    var sections = Array.from(panels.querySelectorAll("[data-workspace-panel]"));
+    var resizeHandle = panels.querySelector("[data-workspace-panel-resize]");
+    var panelWidth = 380;
+    var key = "beeui-canvas-panel:" + location.pathname + ":" + workspace.id;
+    var active = workspace.dataset.activePanel;
+    var mobile = panels.classList.contains("offcanvas-lg") && window.tabler &&
+      window.tabler.Offcanvas && window.matchMedia("(max-width: 991.98px)");
+    var drawer = mobile && new window.tabler.Offcanvas(panels, { keyboard: false });
+    var returnFocus;
+    var tooltips = new Map();
+    var networkController = new AbortController();
+    var networkGeneration = 0;
+    var networkTimer = 0;
+    if (window.tabler && window.tabler.Tooltip) {
+      tools.forEach(function (tool) {
+        tooltips.set(tool, new window.tabler.Tooltip(tool, {
+          placement: "left", container: document.body, html: false,
+          customClass: "beeui-workspace-tooltip"
+        }));
+      });
+    }
+
+    function activeCaseId() {
+      var caseId = workspace.dataset.workspaceCaseId;
+      if (typeof caseId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(caseId)) return caseId;
+      var composer = workspace.querySelector("[data-beeui-chat]");
+      try {
+        var value = composer && JSON.parse(composer.getAttribute("data-composer") || "null");
+        caseId = value && value.args && value.args.case_id;
+        if (typeof caseId === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(caseId)) return caseId;
+      } catch (_) {}
+      return new URL(window.location.href).searchParams.get("run_id");
+    }
+    var headerGeneration = 0;
+    async function readCaseHeader(caseId) {
+      var url = messageUrl(workspace.dataset.workspaceStatusHref);
+      url.searchParams.set("run_id", caseId);
+      url.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+      url.searchParams.set("canvas", "controls");
+      var response = await fetch(url.href, { credentials: "same-origin", cache: "no-store", redirect: "error" });
+      var envelope = await boundedJson(response);
+      var header = envelope && envelope.ok === true && envelope.data && envelope.data.presentation && envelope.data.presentation.canvas_header;
+      var title = workspace.querySelector("[data-workspace-title-rename]");
+      var expectedRename = title && JSON.parse(title.dataset.workspaceTitleRename);
+      if (!header || header.case_id !== caseId || typeof header.title !== "string" || header.title.length > 160 || !/^[0-9a-f]{64}$/.test(header.version) || !header.rename || !expectedRename || header.rename.action_id !== expectedRename.action_id || !header.rename.args || header.rename.args.case_id !== caseId || !Array.isArray(header.rename.fields) || !header.rename.fields[0] || header.rename.fields[0].value !== header.title) throw new Error("Case header unavailable");
+      return header;
+    }
+    function updateCaseRow(row, header) {
+      if (!row || row.dataset.workspaceCaseItem !== header.case_id) return;
+      row.dataset.caseSearch = (header.title + " " + header.case_id).toLocaleLowerCase();
+      row.querySelector("[data-workspace-row-title]").textContent = header.title;
+      var rename = row.querySelector("[data-workspace-rename]");
+      if (rename) rename.dataset.workspaceRename = JSON.stringify(header.rename);
+      var deletion = row.querySelector("[data-workspace-delete]");
+      if (deletion) {
+        var action = JSON.parse(deletion.dataset.workspaceDelete);
+        action.args.nonce = header.rename.args.nonce;
+        action.confirmation = document.documentElement.lang === "ru"
+          ? "Удалить „" + header.title + "“? Это действие нельзя отменить."
+          : "Delete “" + header.title + "”? This action cannot be undone.";
+        deletion.dataset.workspaceDelete = JSON.stringify(action);
+      }
+      var toggle = row.querySelector("[data-workspace-row-toggle]");
+      if (toggle) toggle.setAttribute("aria-label", (document.documentElement.lang === "ru" ? "Действия: " : "Actions: ") + header.title);
+    }
+    function savedCaseHeader(response, action) {
+      var saved = response.data;
+      if (!saved || saved.case_id !== action.args.case_id || typeof saved.title !== "string" || saved.title.length > 160 || typeof saved.nonce !== "string" || saved.nonce.length > 1024) throw new Error("Invalid Case header");
+      return {
+        case_id: saved.case_id,
+        title: saved.title,
+        rename: Object.assign({}, action, {
+          args: Object.assign({}, action.args, { nonce: saved.nonce }),
+          fields: [Object.assign({}, action.fields[0], { value: saved.title })],
+        }),
+      };
+    }
+    workspace.beeuiRefreshCaseHeader = async function () {
+      var generation = ++headerGeneration;
+      var caseId = activeCaseId();
+      var title = workspace.querySelector("[data-workspace-case-title]");
+      if (!caseId || !title) return;
+      title.disabled = true;
+      title.setAttribute("aria-busy", "true");
+      try {
+        var header = await readCaseHeader(caseId);
+        if (!workspace.isConnected || generation !== headerGeneration || activeCaseId() !== caseId) return;
+        title.textContent = header.title;
+        title.dataset.workspaceTitleRename = JSON.stringify(header.rename);
+        title.dataset.workspaceTitleVersion = header.version;
+        var selectedRow = workspace.querySelector("[data-workspace-case-item]:has([aria-current=page])");
+        updateCaseRow(selectedRow, header);
+        workspace.querySelectorAll("[data-workspace-rename]").forEach(function (button) {
+          var action = JSON.parse(button.dataset.workspaceRename);
+          if (!action.args || action.args.case_id !== caseId) return;
+          action.args.nonce = header.rename.args.nonce;
+          if (action.action_id === header.rename.action_id) action.fields = header.rename.fields;
+          button.dataset.workspaceRename = JSON.stringify(action);
+        });
+        workspace.querySelectorAll("[data-workspace-delete]").forEach(function (button) {
+          var action = JSON.parse(button.dataset.workspaceDelete);
+          if (action.args && action.args.case_id === caseId) {
+            action.args.nonce = header.rename.args.nonce;
+            action.confirmation = document.documentElement.lang === "ru"
+              ? "Удалить „" + header.title + "“? Это действие нельзя отменить."
+              : "Delete “" + header.title + "”? This action cannot be undone.";
+            button.dataset.workspaceDelete = JSON.stringify(action);
+          }
+        });
+        title.disabled = header.rename.disabled === true;
+        title.removeAttribute("aria-busy");
+        var message = workspace.querySelector("[data-chat-notice]");
+        if (message && ["Не удалось обновить заголовок кейса. Обновите страницу.", "Could not refresh the Case header. Reload the page."].includes(message.textContent)) message.textContent = "";
+      } catch (_) {
+        if (workspace.isConnected && generation === headerGeneration && activeCaseId() === caseId) {
+          title.disabled = true;
+          title.removeAttribute("aria-busy");
+          var notice = workspace.querySelector("[data-chat-notice]");
+          if (notice) notice.textContent = document.documentElement.lang === "ru" ? "Не удалось обновить заголовок кейса. Обновите страницу." : "Could not refresh the Case header. Reload the page.";
+        }
+      }
+    };
+    function stopNetworkRefresh() {
+      networkGeneration += 1;
+      clearTimeout(networkTimer);
+      networkController.abort();
+      networkController = new AbortController();
+    }
+    function networkUrl(caseId) {
+      var url = messageUrl(workspace.dataset.workspaceStatusHref);
+      url.searchParams.set("run_id", caseId);
+      url.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+      url.searchParams.set("canvas", "network");
+      return url.href;
+    }
+    function renderNetworkRows(projection) {
+      if (!projection || !Array.isArray(projection.rows)) throw new Error("Invalid Network projection");
+      var panel = panels.querySelector('[data-workspace-panel="network"]');
+      var body = panel && panel.querySelector("tbody");
+      if (!body && panel) {
+        var table = document.createElement("table"), head = document.createElement("thead"), row = document.createElement("tr");
+        table.className = "table table-vcenter card-table";
+        ["Time", "Tool", "Method", "Path", "Status", "Duration", "Run", "Evidence", "Details"].forEach(function (label) {
+          var cell = document.createElement("th"); cell.textContent = label; row.append(cell);
+        });
+        head.append(row); body = document.createElement("tbody"); table.append(head, body);
+        var content = panel.querySelector(".card-body");
+        if (!content) throw new Error("Network panel unavailable");
+        content.append(table);
+      }
+      if (!body) throw new Error("Network table unavailable");
+      var description = panel.querySelector('[data-beeui-table-description]');
+      if (description && typeof projection.description === "string") description.textContent = projection.description;
+      var fingerprint = JSON.stringify(projection.rows);
+      if (body.dataset.networkFingerprint === fingerprint) return;
+      var rows = document.createDocumentFragment();
+      projection.rows.forEach(function (row) {
+        var tr = document.createElement("tr");
+        ["time", "tool", "method", "path", "status", "duration", "execution", "evidence"].forEach(function (key) {
+          var cell = document.createElement("td");
+          cell.textContent = typeof row[key] === "string" ? row[key] : "—";
+          tr.append(cell);
+        });
+        var details = document.createElement("td"), link = document.createElement("a");
+        link.textContent = row.details && typeof row.details.label === "string" ? row.details.label : "Details";
+        if (row.details && typeof row.details.href === "string") link.href = row.details.href;
+        details.append(link); tr.append(details); rows.append(tr);
+      });
+      body.replaceChildren(rows);
+      body.dataset.networkFingerprint = fingerprint;
+    }
+    async function refreshNetwork(caseId, generation) {
+      if (!caseId || active !== "network" || generation !== networkGeneration || !workspace.isConnected) return;
+      try {
+        var response = await fetch(networkUrl(caseId), {
+          credentials: "same-origin", cache: "no-store", redirect: "error",
+          signal: networkController.signal
+        });
+        var envelope = await boundedJson(response);
+        var projection = envelope.ok === true && envelope.data && envelope.data.presentation && envelope.data.presentation.canvas_network;
+        if (activeCaseId() !== caseId || generation !== networkGeneration) return;
+        renderNetworkRows(projection);
+      } catch (error) {
+        if (error.name !== "AbortError") console.warn("BeeUI Network refresh unavailable");
+      }
+      if (active === "network" && generation === networkGeneration && workspace.isConnected) {
+        networkTimer = window.setTimeout(function () { refreshNetwork(caseId, generation); }, 1000);
+      }
+    }
+    function startNetworkRefresh() {
+      stopNetworkRefresh();
+      var caseId = activeCaseId();
+      if (!caseId) return;
+      var generation = networkGeneration;
+      refreshNetwork(caseId, generation);
+    }
+    var resetCases = null;
+    function caseChanged() {
+      stopNetworkRefresh();
+      if (resetCases) resetCases();
+      if (active === "network") startNetworkRefresh();
+    }
+    workspace.addEventListener("beeuiworkspacecasechange", caseChanged);
+    function show(panel, moveFocus) {
+      var previous = tools.find(function (tool) { return tool.dataset.workspaceTool === active; });
+      active = panel;
+      if (active === "network") startNetworkRefresh();
+      else stopNetworkRefresh();
+      if (active) panels.hidden = false;
+      var heading;
+      tools.forEach(function (tool) {
+        tool.setAttribute("aria-expanded", String(tool.dataset.workspaceTool === active));
+      });
+      sections.forEach(function (section) {
+        section.hidden = section.dataset.workspacePanel !== active;
+        if (!section.hidden) heading = section.querySelector("h2");
+      });
+      if (active === "terminal" && window.beeuiEnsureManagedTerminal) {
+        window.beeuiEnsureManagedTerminal(panels.querySelector('[data-workspace-panel="terminal"]'));
+      }
+      if (heading) panels.setAttribute("aria-labelledby", heading.id);
+      if (drawer && mobile.matches) {
+        if (active) {
+          tooltips.forEach(function (tooltip) { tooltip.hide(); tooltip.disable(); });
+          drawer.show();
+        }
+        else if (panels.matches(".show, .showing")) {
+          returnFocus = moveFocus ? previous : null;
+          drawer.hide();
+        } else panels.hidden = true;
+        return;
+      }
+      panels.hidden = !active;
+      if (moveFocus && heading) heading.focus();
+      if (moveFocus && !active && previous) previous.focus();
+    }
+    function resize() {
+      workspace.style.setProperty("--beeui-workspace-panel-width", panelWidth + "px");
+      var maximum = Math.min(720, Math.max(280, Math.floor(workspace.getBoundingClientRect().width - 96)));
+      resizeHandle.setAttribute("aria-valuemax", String(maximum));
+      resizeHandle.setAttribute("aria-valuenow", String(panelWidth));
+    }
+    function boundedPanelWidth(value) {
+      var available = Math.max(280, workspace.getBoundingClientRect().width - 96);
+      return Math.max(280, Math.min(720, available, Math.round(value)));
+    }
+    function save() {
+      try {
+        localStorage.setItem(key, JSON.stringify({ width: panelWidth, panel: active }));
+      } catch (_) {}
+    }
+    try {
+      var saved = JSON.parse(localStorage.getItem(key));
+      if (saved && Number.isFinite(Number(saved.width))) panelWidth = boundedPanelWidth(Number(saved.width));
+    } catch (_) {}
+    panelWidth = boundedPanelWidth(panelWidth);
+    resize();
+    show(active, false);
+    resizeHandle.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0 || mobile && mobile.matches) return;
+      event.preventDefault();
+      var startX = event.clientX, startWidth = panelWidth;
+      resizeHandle.setPointerCapture(event.pointerId);
+      function move(current) {
+        panelWidth = boundedPanelWidth(startWidth + startX - current.clientX);
+        resize();
+      }
+      function end() {
+        resizeHandle.removeEventListener("pointermove", move);
+        resizeHandle.removeEventListener("pointerup", end);
+        resizeHandle.removeEventListener("pointercancel", end);
+        save();
+      }
+      resizeHandle.addEventListener("pointermove", move);
+      resizeHandle.addEventListener("pointerup", end);
+      resizeHandle.addEventListener("pointercancel", end);
+    });
+    resizeHandle.addEventListener("keydown", function (event) {
+      var delta = event.shiftKey ? 40 : 20;
+      if (event.key === "ArrowLeft") panelWidth = boundedPanelWidth(panelWidth + delta);
+      else if (event.key === "ArrowRight") panelWidth = boundedPanelWidth(panelWidth - delta);
+      else if (event.key === "Home") panelWidth = boundedPanelWidth(280);
+      else if (event.key === "End") panelWidth = boundedPanelWidth(720);
+      else return;
+      event.preventDefault();
+      resize();
+      save();
+    });
+    workspace.addEventListener("click", function (event) {
+      var title = event.target.closest("[data-workspace-title-rename]");
+      if (title && workspace.contains(title)) {
+        event.preventDefault();
+        try {
+          var action = JSON.parse(title.getAttribute("data-workspace-title-rename"));
+          if (action.disabled) return;
+          var input = document.createElement("input"), form = document.createElement("form"), error = document.createElement("p");
+          input.className = "form-control form-control-sm";
+          input.name = "title";
+          input.maxLength = 160;
+          input.required = true;
+          input.value = action.fields[0].value;
+          input.setAttribute("aria-label", action.fields[0].label);
+          error.className = "text-danger small mb-0";
+          error.setAttribute("role", "alert");
+          form.className = "beeui-workspace-title-editor";
+          form.noValidate = true;
+          form.append(input, error);
+          title.replaceWith(form);
+          input.focus(); input.select();
+          var request;
+          var closed = false;
+          var caseId = activeCaseId();
+          function restore() {
+            closed = true;
+            pendingRename = null;
+            if (form.isConnected) form.replaceWith(title);
+          }
+          function saveTitle() {
+            if (request) return request;
+            if (closed || !form.isConnected || activeCaseId() !== caseId) return Promise.resolve(false);
+            var value = input.value.trim();
+            if (value === action.fields[0].value) {
+              restore();
+              return Promise.resolve(true);
+            }
+            if (!value || value.length > input.maxLength || /[\u0000-\u001f]/.test(value)) {
+              error.textContent = document.documentElement.lang === "ru" ? "Введите допустимое название кейса." : "Enter a valid Case title.";
+              input.setAttribute("aria-invalid", "true");
+              return Promise.resolve(false);
+            }
+            input.readOnly = true;
+            input.removeAttribute("aria-invalid");
+            error.textContent = "";
+            request = requestBoundedAction("execute", { action_id: action.action_id, payload: Object.assign({}, action.args, { title: value }) }, document.documentElement.lang).then(function (response) {
+              if (!response.ok) throw new Error("Action refused");
+              if (!form.isConnected || activeCaseId() !== caseId) return false;
+              if (!chat) {
+                var saved = savedCaseHeader(response, action);
+                title.textContent = saved.title;
+                title.dataset.workspaceTitleRename = JSON.stringify(saved.rename);
+                updateCaseRow(workspace.querySelector("[data-workspace-case-item]:has([aria-current=page])"), saved);
+                restore();
+                return true;
+              }
+              restore();
+              return workspace.beeuiRefreshCaseHeader().then(function () { return true; });
+            }).catch(function (reason) {
+              request = null;
+              input.readOnly = false;
+              error.textContent = boundedActionMessage(reason, document.documentElement.lang === "ru" ? "Не удалось переименовать кейс." : "Could not rename Case.");
+              return false;
+            });
+            return request;
+          }
+          pendingRename = saveTitle;
+          form.addEventListener("keydown", function (keyEvent) {
+            if (keyEvent.key === "Escape" && !request) {
+              keyEvent.preventDefault();
+              keyEvent.stopPropagation();
+              restore();
+              title.focus();
+            }
+          });
+          form.addEventListener("focusout", function (focusEvent) {
+            if (!form.contains(focusEvent.relatedTarget)) saveTitle();
+          });
+          form.addEventListener("submit", function (submitEvent) {
+            submitEvent.preventDefault();
+            saveTitle();
+          });
+        } catch (_) {}
+        return;
+      }
+      var deletion = event.target.closest("[data-workspace-delete]");
+      if (deletion && workspace.contains(deletion)) {
+        try {
+          var deleteAction = JSON.parse(deletion.dataset.workspaceDelete);
+          var deleteId = deleteAction.args.case_id;
+          var deleteRow = deletion.closest("[data-workspace-case-item]");
+          var deleteFocus = caseMenu.previousElementSibling;
+          var deleteDropdown = (window.tabler || window.bootstrap || {}).Dropdown;
+          if (deleteDropdown) deleteDropdown.getInstance(deleteFocus)?.hide();
+          showBoundedActionModal(Object.assign({}, deleteAction, { flow: "direct_execute" }), deleteFocus, function (response) {
+            if (!response.ok || !response.data || response.data.deleted !== true || response.data.case_id !== deleteId) throw new Error("Delete refused");
+            if (deleteId === activeCaseId()) {
+              var url = new URL(window.location.href);
+              var lang = url.searchParams.get("lang");
+              url.search = "";
+              if (lang) url.searchParams.set("lang", lang);
+              url.hash = "";
+              window.location.assign(url.href);
+            } else if (deleteRow && deleteRow.isConnected) deleteRow.remove();
+          });
+        } catch (_) {}
+        return;
+      }
+      var rename = event.target.closest("[data-workspace-rename]");
+      if (rename && workspace.contains(rename)) {
+        try {
+          var action = JSON.parse(rename.getAttribute("data-workspace-rename"));
+          if (action.disabled) return;
+          var destination = action.navigate ? messageUrl(action.navigate.href) : null;
+          var focus = caseMenu.previousElementSibling;
+          var dropdown = (window.tabler || window.bootstrap || {}).Dropdown;
+          if (dropdown) dropdown.getInstance(focus)?.hide();
+          showBoundedActionModal(Object.assign({}, action, { flow: "direct_execute" }), focus, function (response) {
+            if (destination) {
+              var value = response.data && response.data[action.navigate.result_key];
+              if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(value)) throw new Error("Invalid Case identity");
+              destination.searchParams.set(action.navigate.param, value);
+              window.location.assign(destination.href);
+            } else if (action.args.case_id === activeCaseId() && chat) {
+              return workspace.beeuiRefreshCaseHeader();
+            } else {
+              var saved = savedCaseHeader(response, action);
+              if (rename.isConnected) updateCaseRow(rename.closest("[data-workspace-case-item]"), saved);
+              if (saved.case_id === activeCaseId()) {
+                var titleButton = workspace.querySelector("[data-workspace-case-title]");
+                titleButton.textContent = saved.title;
+                titleButton.dataset.workspaceTitleRename = JSON.stringify(saved.rename);
+              }
+            }
+          });
+        } catch (_) {}
+        return;
+      }
+      var tool = event.target.closest("[data-workspace-tool]");
+      if (tool) {
+        if (tooltips.has(tool)) tooltips.get(tool).hide();
+        show(tool.dataset.workspaceTool === active ? "" : tool.dataset.workspaceTool, true);
+      }
+      else if (event.target.closest("[data-workspace-close]")) show("", true);
+      else return;
+      save();
+    });
+    var caseSearch = workspace.querySelector("[data-workspace-case-search]");
+    if (caseMenu && caseSearch) {
+      var casesToggle = caseMenu.querySelector("[data-workspace-cases-toggle]");
+      var menuToggle = caseMenu.previousElementSibling;
+      var dropdown = (window.tabler || window.bootstrap || {}).Dropdown;
+      var list = workspace.querySelector("[data-workspace-case-list]");
+      var casesGeneration = 0, casesCursor = null, casesLoaded = false, casesPending = false;
+      var casesQuery = "", casesController = null, casesRestart = false, searchTimer = null, casesLoadedAt = 0;
+      var pointerOpening = false, hoverTimer = null;
+      async function loadCases(reset) {
+        var caseId = activeCaseId();
+        if (!list || !caseId || !list.dataset.workspaceCasesHref) return;
+        if (casesPending) { if (reset) casesRestart = true; return; }
+        if (!reset && (!casesLoaded || casesCursor === null)) return;
+        var generation = casesGeneration;
+        var requestedQuery = casesQuery;
+        casesPending = true;
+        casesController = new AbortController();
+        try {
+          var url = new URL(messageUrl(list.dataset.workspaceCasesHref));
+          url.searchParams.set("run_id", caseId);
+          url.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+          if (requestedQuery) url.searchParams.set("q", requestedQuery);
+          if (!reset && casesCursor) url.searchParams.set("cursor", casesCursor);
+          var response = await fetch(url.href, { credentials: "same-origin", cache: "no-store", redirect: "error", signal: casesController.signal });
+          var envelope = await boundedJson(response);
+          if (!envelope.ok || !envelope.data || !Array.isArray(envelope.data.items) || envelope.data.items.length > 10 || (envelope.data.next_cursor !== null && (typeof envelope.data.next_cursor !== "string" || envelope.data.next_cursor.length > 512))) throw new Error("Cases unavailable");
+          if (!workspace.isConnected || activeCaseId() !== caseId || generation !== casesGeneration) return;
+          var fragment = document.createDocumentFragment();
+          envelope.data.items.forEach(function (item) {
+            if (!item || typeof item.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(item.id) || typeof item.title !== "string" || typeof item.href !== "string") throw new Error("Invalid Case");
+            if (!reset && list.querySelector('[data-workspace-case-item="' + item.id + '"]')) return;
+            var destination = new URL(messageUrl(item.href));
+            if (destination.origin !== window.location.origin || destination.searchParams.get("run_id") !== item.id) throw new Error("Invalid Case link");
+            var row = document.createElement("div"), link = document.createElement("a"), title = document.createElement("span");
+            row.className = "list-group-item d-flex gap-2 align-items-center";
+            row.dataset.workspaceCaseItem = item.id;
+            row.dataset.caseSearch = (item.title + " " + item.id).toLocaleLowerCase();
+            link.className = "text-reset text-decoration-none flex-fill text-truncate";
+            link.href = destination.href;
+            title.dataset.workspaceRowTitle = "";
+            title.textContent = item.title;
+            link.append(title);
+            if (item.active) {
+              link.setAttribute("aria-current", "page");
+              var check = document.createElement("i"); check.className = "ti ti-check ms-1"; check.setAttribute("aria-hidden", "true"); link.append(check);
+            }
+            row.append(link);
+            if (item.rename && !item.rename.disabled) {
+              var actions = document.createElement("div"), toggle = document.createElement("button"), menu = document.createElement("div"), rename = document.createElement("button"), deletion = document.createElement("button"), icon = document.createElement("i");
+              actions.className = "dropdown beeui-workspace-row-actions";
+              toggle.className = "btn btn-sm btn-icon btn-ghost-secondary"; toggle.type = "button"; toggle.dataset.workspaceRowToggle = ""; toggle.setAttribute("aria-expanded", "false"); toggle.setAttribute("aria-label", (document.documentElement.lang === "ru" ? "Действия: " : "Actions: ") + item.title);
+              icon.className = "ti ti-dots"; icon.setAttribute("aria-hidden", "true"); toggle.append(icon);
+              menu.className = "dropdown-menu dropdown-menu-end";
+              rename.className = "dropdown-item"; rename.type = "button"; rename.dataset.workspaceRename = JSON.stringify(item.rename); rename.textContent = item.rename.label;
+              deletion.className = "dropdown-item text-danger"; deletion.type = "button"; deletion.textContent = document.documentElement.lang === "ru" ? "Удалить" : "Delete";
+              if (item.delete) deletion.dataset.workspaceDelete = JSON.stringify(item.delete); else deletion.disabled = true;
+              menu.append(rename, deletion); actions.append(toggle, menu); row.append(actions);
+            }
+            fragment.append(row);
+          });
+          if (reset) list.replaceChildren(fragment); else list.append(fragment);
+          list.removeAttribute("aria-label");
+          casesCursor = envelope.data.next_cursor;
+          casesLoaded = true;
+          if (reset) casesLoadedAt = Date.now();
+          list.dataset.casesReady = "true";
+          list.dispatchEvent(new CustomEvent("beeui:cases-loaded", { detail: { reset: reset, count: envelope.data.items.length } }));
+        } catch (error) {
+          if (error.name !== "AbortError" && generation === casesGeneration) {
+            list.setAttribute("aria-label", document.documentElement.lang === "ru" ? "Не удалось загрузить кейсы." : "Could not load Cases.");
+          }
+        } finally {
+          casesPending = false;
+          casesController = null;
+          if (casesRestart) { casesRestart = false; loadCases(true); }
+        }
+      }
+      casesToggle.addEventListener("pointerenter", function (event) {
+        if (event.pointerType === "touch" || !dropdown || !menuToggle.matches('[aria-expanded="true"]')) return;
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(function () {
+          if (!workspace.isConnected || !casesToggle.matches(":hover") || !menuToggle.matches('[aria-expanded="true"]')) return;
+          pointerOpening = true;
+          dropdown.getOrCreateInstance(casesToggle).show();
+          pointerOpening = false;
+        }, 60);
+      });
+      casesToggle.addEventListener("pointerleave", function () { clearTimeout(hoverTimer); });
+      casesToggle.addEventListener("click", function () { clearTimeout(hoverTimer); }, true);
+      casesToggle.addEventListener("shown.bs.dropdown", function () {
+        if (!pointerOpening) caseSearch.focus();
+        if ((!casesLoaded || Date.now() - casesLoadedAt > 240000) && !casesPending) loadCases(true);
+      });
+      if (list) list.addEventListener("scroll", function () {
+        if (list.scrollTop + list.clientHeight >= list.scrollHeight - 32) loadCases(false);
+      });
+      caseSearch.addEventListener("input", function () {
+        casesGeneration += 1;
+        casesQuery = caseSearch.value.trim();
+        casesCursor = null;
+        casesLoaded = false;
+        casesRestart = false;
+        if (casesController) casesController.abort();
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(function () { searchTimer = null; loadCases(true); }, 250);
+      });
+      resetCases = function () {
+        casesGeneration += 1;
+        casesQuery = "";
+        casesCursor = null;
+        casesLoaded = false;
+        casesRestart = false;
+        clearTimeout(searchTimer);
+        searchTimer = null;
+        if (casesController) casesController.abort();
+        caseSearch.value = "";
+        if (list) { list.replaceChildren(); delete list.dataset.casesReady; }
+        loadCases(true);
+      };
+      setTimeout(function () {
+        function preloadCases() { if (workspace.isConnected && !casesLoaded && !casesPending && !searchTimer) loadCases(true); }
+        if (window.requestIdleCallback) window.requestIdleCallback(preloadCases, { timeout: 1000 });
+        else preloadCases();
+      }, 500);
+      menuToggle.addEventListener("hidden.bs.dropdown", function (event) {
+        if (event.target === menuToggle && dropdown) dropdown.getInstance(casesToggle)?.hide();
+      });
+    }
+    workspace.addEventListener("click", function (event) {
+      var select = event.target.closest("[data-workspace-node-select]");
+      if (!select || !workspace.contains(select)) return;
+      var graph = workspace.querySelector("[data-graph-workspace]");
+      if (graph && typeof graph.beeuiFocusNode === "function") graph.beeuiFocusNode(select.dataset.workspaceNodeSelect);
+    });
+    workspace.querySelectorAll("[data-workspace-graph-search]").forEach(function (search) {
+      search.addEventListener("input", function () {
+        var query = search.value.trim().toLocaleLowerCase();
+        workspace.querySelectorAll("[data-workspace-node-select]").forEach(function (node) {
+          node.hidden = query && node.textContent.toLocaleLowerCase().indexOf(query) === -1;
+        });
+      });
+    });
+    panels.addEventListener("keydown", function (event) {
+      if (event.key !== "Escape" || event.defaultPrevented ||
+          event.target.closest(".modal")) return;
+      show("", true);
+      save();
+    });
+    if (drawer) {
+      var switchViewport = function () {
+        if (mobile.matches) show(active, false);
+        else if (panels.matches(".show, .showing")) drawer.hide();
+      };
+      mobile.addEventListener("change", switchViewport);
+      panels.addEventListener("hidden.bs.offcanvas", function () {
+        tooltips.forEach(function (tooltip) { tooltip.enable(); });
+        if (!mobile.matches) return;
+        returnFocus = returnFocus || tools.find(function (tool) {
+          return tool.dataset.workspaceTool === active;
+        });
+        show("", false);
+        if (returnFocus) returnFocus.focus();
+        returnFocus = null;
+        save();
+      });
+    }
+    workspace.beeuiWorkspaceCleanup = function () {
+      if (closeRowOverlay) closeRowOverlay(false);
+      stopNetworkRefresh();
+      workspace.removeEventListener("beeuiworkspacecasechange", caseChanged);
+      if (cleanupChat) cleanupChat();
+      if (drawer) {
+        mobile.removeEventListener("change", switchViewport);
+        drawer.dispose();
+      }
+      tooltips.forEach(function (tooltip) { tooltip.dispose(); });
+    };
   }
 
   function initComponents(scope) {
+    scope.querySelectorAll("[data-canvas-workspace]").forEach(initCanvasWorkspace);
     scope.querySelectorAll("[data-beeui-chat]").forEach(initChatWorkspace);
+    scope.querySelectorAll("[data-quick-links]").forEach(function (section) {
+      if (section.beeuiQuickCleanup) return;
+      var modal = section.querySelector("[data-chat-inspector]");
+      if (!modal || !window.beeuiCreateExecutionInspector) return;
+      var trigger;
+      var inspector = window.beeuiCreateExecutionInspector(modal, function () { if (trigger) trigger.focus(); });
+      section.querySelectorAll("[data-quick-inspect]").forEach(function (button) {
+        button.addEventListener("click", function () {
+          trigger = button;
+          inspector.open(button.dataset.inspectionId, button.textContent, button.dataset.quickInspect, button);
+        });
+      });
+      section.beeuiQuickCleanup = function () { inspector.cancel(); };
+    });
     var target = scope || document;
+    var graphStatuses = target.querySelectorAll("[data-graph-runtime-status]");
+    graphStatuses.forEach(function (status) { status.hidden = false; });
     return loadComponentAssets(target).then(function () {
+      if (target instanceof Element && !target.isConnected) return;
       initDatepickers(target);
       initCharts(target);
-    }).catch(function () { });
+      if (window.beeuiInitManagedTerminal) window.beeuiInitManagedTerminal(target);
+      if (window.beeuiInitResearch) window.beeuiInitResearch(target);
+    }).catch(function () { }).finally(function () {
+      graphStatuses.forEach(function (status) {
+        var canvas = status.closest("[data-beeui-research]").querySelector("[data-graph-canvas]");
+        status.hidden = !canvas.hidden;
+        if (canvas.hidden) status.textContent = status.dataset.unavailable;
+      });
+    });
   }
 
   function destroyComponents(scope) {
+    if (scope instanceof Element && scope.matches("[data-canvas-workspace]") && scope.beeuiWorkspaceCleanup) {
+      scope.beeuiWorkspaceCleanup();
+    }
+    if (scope instanceof Element && scope.matches("[data-beeui-chat]") && scope.beeuiChatCleanup) {
+      scope.beeuiChatCleanup();
+    }
+    scope.querySelectorAll("[data-canvas-workspace]").forEach(function (workspace) {
+      if (workspace.beeuiWorkspaceCleanup) workspace.beeuiWorkspaceCleanup();
+    });
+    scope.querySelectorAll("[data-quick-links]").forEach(function (section) { if (section.beeuiQuickCleanup) section.beeuiQuickCleanup(); });
+    if (window.beeuiDestroyManagedTerminal) window.beeuiDestroyManagedTerminal(scope);
+    if (window.beeuiDestroyResearch) window.beeuiDestroyResearch(scope);
     scope.querySelectorAll("[data-beeui-chat]").forEach(function (workspace) { if (workspace.beeuiChatCleanup) workspace.beeuiChatCleanup(); });
     destroyDatepickers(scope);
     destroyCharts(scope);
@@ -1959,7 +3351,8 @@
   window.beeuiInitComponents = initComponents;
   window.beeuiDestroyComponents = destroyComponents;
 
-  var pageTabState = { controller: null, version: 0 };
+  var pageTabState = { controller: null, version: 0, currentUrl: window.location.href };
+  var pageTabDrafts = new Map();
 
   function isSafePageTabUrl(url) {
     return url && url.origin === window.location.origin && url.protocol === window.location.protocol;
@@ -1973,13 +3366,28 @@
     return null;
   }
 
+  function pageTabsDraftKey(surface, fallbackUrl) {
+    var links = Array.from(surface.querySelectorAll("a[data-beeui-page-tab]"), function (link) {
+      return new URL(link.href, fallbackUrl);
+    });
+    if (!links.length) return new URL(fallbackUrl).pathname;
+    var first = links[0], common = [];
+    first.searchParams.forEach(function (value, key) {
+      if (links.every(function (link) { return link.searchParams.getAll(key).join("\u0000") === first.searchParams.getAll(key).join("\u0000"); })) {
+        common.push([key, value]);
+      }
+    });
+    common.sort(function (left, right) { return left[0].localeCompare(right[0]); });
+    return first.pathname + "?" + new URLSearchParams(common).toString();
+  }
+
   function cancelPageTabRequest() {
     pageTabState.version += 1;
     if (pageTabState.controller) pageTabState.controller.abort();
     pageTabState.controller = null;
   }
 
-  function replacePageTabs(surface, url, historyMode, restored) {
+  function replacePageTabs(surface, url, historyMode, restored, canReplace) {
     if (!window.fetch || !window.DOMParser || !window.history || !isSafePageTabUrl(url)) {
       window.location.assign(url.href);
       return;
@@ -1995,29 +3403,54 @@
       if (!response.ok || !isSafePageTabUrl(responseUrl)) throw new Error("page_tabs_response");
       return response.text().then(function (html) { return { html: html, url: responseUrl }; });
     }).then(function (result) {
-      if (pageTabState.version !== version) return;
+      if (pageTabState.version !== version || (canReplace && !canReplace())) return;
       var documentNode = new DOMParser().parseFromString(result.html, "text/html");
       var surfaceId = surface.getAttribute("data-beeui-page-tabs-surface");
       var chat = surface.matches("[data-beeui-chat]");
-      var replacement = chat ? documentNode.getElementById(surface.id) : findPageTabsSurface(documentNode, surfaceId);
-      if (!replacement || (chat ? !replacement.matches("[data-beeui-chat]") : replacement.getAttribute("data-beeui-page-tabs-progressive") !== "true")) throw new Error("page_tabs_identity");
-      replacement.querySelectorAll('script:not(script[type="application/json"].beeui-chart-config)').forEach(function (script) { script.remove(); });
+      var canvas = surface.matches("[data-canvas-workspace]");
+      var replacement = chat || canvas ? documentNode.getElementById(surface.id) : findPageTabsSurface(documentNode, surfaceId);
+      if (!replacement || (chat ? !replacement.matches("[data-beeui-chat]") : canvas ? !replacement.matches("[data-canvas-workspace]") : replacement.getAttribute("data-beeui-page-tabs-progressive") !== "true")) throw new Error("page_tabs_identity");
+      replacement.querySelectorAll('script:not(script[type="application/json"].beeui-chart-config):not(script[type="application/json"][data-graph-data])').forEach(function (script) { script.remove(); });
       replacement = document.importNode(replacement, true);
+      var oldDraft = surface.querySelector('[data-chat-composer] textarea[name="message"]');
+      var oldKey = pageTabsDraftKey(surface, pageTabState.currentUrl);
+      var oldWorkspace = oldDraft && oldDraft.closest("[data-beeui-chat]");
+      var oldComposer = oldWorkspace && JSON.parse(oldWorkspace.getAttribute("data-composer") || "null");
+      if (oldDraft && oldComposer && !oldComposer.sensitive) pageTabDrafts.set(oldKey, oldDraft.value);
+      else pageTabDrafts.delete(oldKey);
+      var newDraft = replacement.querySelector('[data-chat-composer] textarea[name="message"]');
+      var newKey = pageTabsDraftKey(replacement, result.url.href);
+      var newWorkspace = newDraft && newDraft.closest("[data-beeui-chat]");
+      var newComposer = newWorkspace && JSON.parse(newWorkspace.getAttribute("data-composer") || "null");
+      if (newDraft && newComposer && !newComposer.sensitive && pageTabDrafts.has(newKey)) newDraft.value = pageTabDrafts.get(newKey);
       destroyComponents(surface);
       surface.replaceWith(replacement);
       if (historyMode === "push") window.history.pushState({}, "", result.url.href);
       if (historyMode === "replace") window.history.replaceState({}, "", result.url.href);
+      pageTabState.currentUrl = result.url.href;
       if (restored) restored(replacement);
       if (chat) initChatWorkspace(replacement);
+      if (canvas) initCanvasWorkspace(replacement);
       initComponents(replacement);
     }).catch(function (error) {
       if (pageTabState.version !== version || (error && error.name === "AbortError")) return;
+      if (canReplace && !canReplace()) return;
+      console.error("Progressive navigation failed", error);
       window.location.assign(url.href);
     });
   }
 
+  window.beeuiNavigatePageTabs = function (href, mode) {
+    var surface = document.querySelector("[data-beeui-page-tabs-surface][data-beeui-page-tabs-progressive=true]");
+    var url = new URL(href, window.location.href);
+    if (!surface || !isSafePageTabUrl(url)) { window.location.assign(url.href); return; }
+    replacePageTabs(surface, url, mode || "push");
+  };
+
   document.addEventListener("click", function (event) {
     if (!(event.target instanceof Element)) return;
+    var copy = event.target.closest("[data-detail-copy]");
+    if (copy && navigator.clipboard) navigator.clipboard.writeText(copy.dataset.detailCopy).catch(function () {});
     var link = event.target.closest("a[data-beeui-page-tab]");
     if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     var surface = link.closest("[data-beeui-page-tabs-surface][data-beeui-page-tabs-progressive=true]");

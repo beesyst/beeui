@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% set ru = locale == 'ru' %}
+{% block title %}{{ page_title }} · {{ app_title }}{% endblock %}
+{% block content %}
+{% include "components/page_header.html" %}
+<div class="{{ layout.container_class }} my-4">
+  <div class="card">
+    <div class="row g-0">
+      <nav class="col-12 col-md-3 border-end p-3" aria-label="{{ page_title }}">
+        <div class="list-group list-group-transparent">
+          <a class="list-group-item list-group-item-action" href="#identity">{{ 'Мой профиль' if ru else 'My profile' }}</a>
+          <a class="list-group-item list-group-item-action" href="#security">{{ 'Безопасность' if ru else 'Security' }}</a>
+        </div>
+      </nav>
+      <div class="col-12 col-md-9">
+        <section class="card-body" id="identity" aria-labelledby="profile-title">
+          <h2 class="mb-3" id="profile-title">{{ 'Мой профиль' if ru else 'My profile' }}</h2>
+          <span class="avatar avatar-lg bg-blue-lt mb-3" aria-hidden="true">{{ (account.display_name or account.user_id)[:2]|upper }}</span>
+          {% if profile_error %}
+          <div class="alert alert-danger" role="alert">
+            {% if profile_error == 'password' %}
+            {{ 'Проверьте текущий пароль и совпадение нового пароля. Минимум 15 символов, максимум 256 байт.' if ru else 'Check the current password and confirm the new password. Use at least 15 characters and at most 256 bytes.' }}
+            {% else %}
+            {{ 'Проверьте длину и символы в полях профиля.' if ru else 'Check the length and characters in your profile fields.' }}
+            {% endif %}
+          </div>
+          {% endif %}
+          {% if not account.editable %}
+          <p class="text-secondary">{{ 'Этой учётной записью управляет внешний сервис.' if ru else 'This account is managed by an external service.' }}</p>
+          {% endif %}
+          <dl class="datagrid mb-4">
+            {% for label,value in (
+              ('ID', account.user_id),
+              ('Логин' if ru else 'Username', account.username),
+              ('Роль' if ru else 'Role', account.role),
+              ('Области доступа' if ru else 'Scopes', account.scopes | join(', ')),
+              ('Профиль создан' if ru else 'Profile created', account.created_at)
+            ) %}
+            <div class="datagrid-item">
+              <dt class="datagrid-title">{{ label }}</dt>
+              <dd class="datagrid-content text-break">{{ value or '—' }}</dd>
+            </div>
+            {% endfor %}
+          </dl>
+          {% if account.editable %}
+          <form action="{{ route_prefix }}/profile?lang={{ locale }}" method="post" data-account-form>
+            <div class="row g-3 mb-3">
+              <div class="col-md-6">
+                <label class="form-label" for="display_name">{{ 'Отображаемое имя' if ru else 'Display name' }}</label>
+                <input class="form-control" id="display_name" name="display_name" value="{{ account.display_name }}" maxlength="80" autocomplete="nickname">
+              </div>
+              <div class="col-md-6">
+                <label class="form-label" for="location">{{ 'Местоположение' if ru else 'Location' }}</label>
+                <input class="form-control" id="location" name="location" value="{{ account.location }}" maxlength="120">
+              </div>
+            </div>
+            <button class="btn btn-primary" type="submit">{{ 'Сохранить профиль' if ru else 'Save profile' }}</button>
+          </form>
+          {% endif %}
+        </section>
+        <section class="card-body border-top" id="security" aria-labelledby="security-title">
+          <h2 id="security-title">{{ 'Безопасность' if ru else 'Security' }}</h2>
+          {% if account.editable %}
+          <p class="text-secondary">
+            {% if account.has_password %}{{ 'Вход по паролю' if ru else 'Password sign-in' }}
+            {% else %}{{ 'Вход по токену' if ru else 'Legacy token sign-in' }}{% endif %}
+          </p>
+          <form action="{{ route_prefix }}/profile/password?lang={{ locale }}" method="post" data-account-form>
+            {% if account.has_password %}
+            <div class="mb-3">
+              <label class="form-label" for="current_password">{{ 'Текущий пароль' if ru else 'Current password' }}</label>
+              <input class="form-control" id="current_password" type="password" name="current_password" autocomplete="current-password" maxlength="256" required>
+            </div>
+            {% endif %}
+            <div class="mb-3">
+              <label class="form-label" for="new_password">{{ 'Новый пароль' if ru else 'New password' }}</label>
+              <input class="form-control" id="new_password" type="password" name="new_password" autocomplete="new-password" minlength="15" maxlength="256" required>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="confirm_password">{{ 'Подтвердить пароль' if ru else 'Confirm new password' }}</label>
+              <input class="form-control" id="confirm_password" type="password" name="confirm_password" autocomplete="new-password" minlength="15" maxlength="256" required>
+            </div>
+            <button class="btn btn-primary" type="submit">
+              {% if account.has_password %}{{ 'Изменить пароль' if ru else 'Change password' }}
+              {% else %}{{ 'Установить пароль' if ru else 'Set password' }}{% endif %}
+            </button>
+          </form>
+          {% else %}
+          <p class="text-secondary mb-0">{{ 'Вход через внешний сервис' if ru else 'External sign-in' }}</p>
+          {% endif %}
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

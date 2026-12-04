@@ -50,6 +50,8 @@ Representative stable error-to-HTTP mapping:
 | Error                                                    | HTTP status |
 | -------------------------------------------------------- | ----------- |
 | `invalid_id`                                             | 400         |
+| `invalid_input`                                          | 400         |
+| `input_not_saved`                                        | 400         |
 | `permission_denied`, `forbidden`, `csrf_failed`          | 403         |
 | `unauthenticated`, `authentication_failed`               | 401         |
 | `not_found`                                              | 404         |
@@ -181,7 +183,7 @@ Product read-models may include `layout` as a list of typed blocks:
 
 This is used on adapter-backed pages, not the schema/demo block definition in `config/schema.yml`. A nonempty valid `layout[]` is rendered through the normalized generic layout system; when no layout is provided the page may use its existing generic fallback. Invalid or optional block values degrade according to the owning block renderer; they must not grant execution rights.
 
-Supported block types include `hero_snapshot`, `metric_card`, `kpi_strip`, `kpi_grid`, `venue_summary_grid`, `venue_card`, `mode_cards`, `operator_hero`, `state_grid`, `quick_links`, `run_table`, `status_table`, `event_table`, `attention_list`, `artifact_links`, `raw_json_panel`, `chart`, `leaderboard`, `group`, `data_table`, `filter_form` and `chat_workspace`. An explicit `degraded` view is used for rejected block content.
+Supported block types include `hero_snapshot`, `metric_card`, `kpi_strip`, `kpi_grid`, `venue_summary_grid`, `venue_card`, `mode_cards`, `operator_hero`, `state_grid`, `quick_links`, `run_table`, `status_table`, `event_table`, `attention_list`, `artifact_links`, `raw_json_panel`, `chart`, `leaderboard`, `group`, `data_table`, `filter_form`, `chat_workspace`, `managed_terminal`, `investigation_graph`, `technical_logs` and `canvas_workspace`. An explicit `degraded` view is used for rejected block content.
 
 Sizing is mutually exclusive: one of `width`, `span` or `size` (`S/M/L/XL`). Valid widths/spans are 1 through 12, mapped through fixed responsive column classes. For adapter payloads, invalid sizing degrades to a full-width column; required schema/config sizing follows its own fail-fast validation. `kpi_grid.columns` supports 1–4, defaulting to four for absent/invalid adapter values. Group nesting has a bounded depth and does not permit arbitrary component recursion.
 
@@ -208,7 +210,7 @@ For exact fields of charts, tables, forms and chat, see [COMPONENTS.md](COMPONEN
 }
 ```
 
-Implemented section kinds: `key_value`, `text`, `table`, `links`. Unsafe `back_href`/links are rejected, missing values display as unavailable, unsupported sections are omitted/degraded, and raw content fields are not automatically exposed. This rendering contract does not create a new config key or API endpoint.
+A detail page may also supply an optional generic `layout` rendered alongside its sections. Implemented section kinds include `key_value`, `text`, `table`, `links`, `investigation_graph` and `technical_logs`. See [COMPONENTS.md](COMPONENTS.md) for graph and log fields. Unsafe `back_href`/links are rejected, missing values display as unavailable, unsupported sections are omitted/degraded, and raw content fields are not automatically exposed. This rendering contract does not create a new config key or API endpoint.
 
 ## Compatibility and evolution
 

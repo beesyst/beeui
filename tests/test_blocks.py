@@ -9,6 +9,129 @@ from beeui_module.pages.config import load_beeui_config
 from beeui_module.pages.links import validate_internal_href
 
 
+def test_canvas_workspace_validates_panels_and_resolves_nested_read_links() -> None:
+    panel = {
+        "id": "results",
+        "label": "Results",
+        "icon": "report",
+        "children": [
+            {
+                "type": "data_table",
+                "title": "Saved records",
+                "columns": [{"key": "ref", "label": "Reference", "cell": "link"}],
+                "rows": [{"ref": {"href": "/records/one", "label": "Record"}}],
+            }
+        ],
+    }
+    workspace = {
+        "type": "canvas_workspace",
+        "active_panel": "results",
+        "case_id": "case-1",
+        "canvas": {"type": "investigation_graph"},
+        "panels": [panel],
+        "case_selector": {
+            "title": "Current Case",
+            "new_href": "/workspace",
+            "list_href": "/api/cases",
+            "items": [
+                {
+                    "id": f"case-{index}",
+                    "title": f"Case {index}",
+                    "href": f"/workspace?run_id=case-{index}",
+                }
+                for index in range(1, 31)
+            ],
+        },
+    }
+    assert render_layout([workspace])[0]["chat"] is None
+    generic = workspace | {
+        "case_selector": workspace["case_selector"]
+        | {
+            "new_action": {"action_id": "create_record", "args": {"nonce": "signed"}},
+            "status_href": "/api/records/status",
+        }
+    }
+    rendered_generic = render_layout([generic])[0]
+    assert (
+        rendered_generic["case_selector"]["new_action"]["action_id"] == "create_record"
+    )
+    assert rendered_generic["case_selector"]["status_href"] == "/api/records/status"
+    generic["case_selector"]["status_href"] = "//external.example/status"
+    assert render_layout([generic])[0]["case_selector"]["status_href"] is None
+    chat = {
+        "type": "chat_workspace",
+        "id": "conversation",
+        "new_href": "/workspace",
+        "composer": {
+            "action_id": "ask",
+            "label": "Send",
+            "navigate": {"href": "/workspace", "param": "case_id", "result_key": "id"},
+        },
+        "refresh": {"href": "/api/status"},
+    }
+    workspace["chat"] = chat
+    blocks = render_layout([workspace])
+    resolve_layout_links(blocks, "/embedded", "/workspace")
+    table = blocks[0]["panels"][0]["children"][0]
+    assert blocks[0]["active_panel"] == "results"
+    assert blocks[0]["case_id"] == "case-1"
+    assert len(blocks[0]["case_selector"]["items"]) == 30
+    assert (
+        blocks[0]["case_selector"]["items"][-1]["href"]
+        == "/embedded/workspace?run_id=case-30"
+    )
+    assert blocks[0]["case_selector"]["list_href"] == "/api/cases"
+    invalid_selector = workspace | {
+        "case_selector": workspace["case_selector"]
+        | {"list_href": "//external.example/cases"}
+    }
+    assert render_layout([invalid_selector])[0]["case_selector"]["list_href"] is None
+    assert table["rows"][0]["ref"]["href"] == "/embedded/records/one"
+    nested_chat = blocks[0]["chat"]
+    assert nested_chat["new_href"] == "/embedded/workspace"
+    assert nested_chat["composer"]["navigate"]["href"] == "/embedded/workspace"
+    assert nested_chat["refresh"]["href"] == "/embedded/api/status"
+    for invalid in (
+        workspace | {"chat": {"type": "state_grid"}},
+        workspace | {"chat": chat | {"refresh": {"href": "//external.example/status"}}},
+        workspace | {"active_panel": "missing"},
+        workspace | {"case_id": "../invalid"},
+        workspace | {"panels": [panel, panel]},
+        workspace | {"panels": [panel | {"children": [{"type": "managed_terminal"}]}]},
+        workspace
+        | {
+            "panels": [
+                panel
+                | {
+                    "children": [
+                        {
+                            "type": "data_table",
+                            "columns": [
+                                {"key": "ref", "label": "Action", "cell": "actions"}
+                            ],
+                        }
+                    ]
+                }
+            ]
+        },
+    ):
+        assert render_layout([invalid])[0]["type"] == "degraded"
+
+
+def test_canvas_transport_has_no_product_specific_actions_or_status_url() -> None:
+    root = Path(__file__).resolve().parents[1] / "src/beeui_module"
+    renderer = (root / "blocks/layout_renderer.py").read_text()
+    script = (root / "web/static/js/beeui.js").read_text()
+    for value in (
+        "beescan_conversation_create",
+        "beescan_rename",
+        "beescan_delete",
+        "/api/beescan/status",
+    ):
+        assert value not in renderer
+        assert value not in script
+
+
 def test_layout_leaderboard_normalizes_bounded_generic_items() -> None:
     block = render_layout(
         [
@@ -1388,6 +1511,67 @@ def test_layout_state_grid_renders() -> None:
     assert len(block["items"]) == 3
     assert block["items"][0]["status"] == "ok"
     assert block["items"][1]["status"] == ""
+
+
+def test_layout_state_grid_validates_optional_header_link() -> None:
+    block = render_layout(
+        [
+            {
+                "type": "state_grid",
+                "title": "Overview",
+                "header_link": {
+                    "label": "Case details",
+                    "href": "/beescan/cases/web-example?lang=en",
+                    "icon": "external-link",
+                },
+                "items": [],
+            }
+        ]
+    )[0]
+    assert block["header_link"] == {
+        "label": "Case details",
+        "href": "/beescan/cases/web-example?lang=en",
+        "icon": "external-link",
+    }
+    invalid = render_layout(
+        [
+            {
+                "type": "state_grid",
+                "title": "Overview",
+                "header_link": {"label": "External", "href": "https://example.test"},
+                "items": [],
+            }
+        ]
+    )[0]
+    assert invalid["header_link"] is None
+
+
+def test_http_evidence_keeps_only_present_tab_values() -> None:
+    block = render_layout(
+        [
+            {
+                "type": "http_evidence",
+                "id": "http-evidence",
+                "title": "HTTP evidence",
+                "tabs": [
+                    {
+                        "id": "request",
+                        "label": "Request",
+                        "items": [{"label": "Method", "value": "GET"}],
+                    },
+                    {
+                        "id": "response",
+                        "label": "Response",
+                        "items": [{"label": "Body", "value": "Unavailable"}],
+                    },
+                    {"id": "evidence", "label": "Evidence", "items": []},
+                ],
+            }
+        ]
+    )[0]
+    assert block["id"] == "http-evidence"
+    assert block["tabs"][0]["items"] == [{"label": "Method", "value": "GET"}]
+    assert block["tabs"][1]["items"] == [{"label": "Body", "value": "Unavailable"}]
 
 
 def test_layout_quick_links_renders() -> None:
@@ -3083,6 +3267,29 @@ def test_layout_data_table_actions_cell() -> None:
     assert cell["type"] == "actions"
     assert len(cell["items"]) == 2
     assert cell["items"][0]["href"] == "/runs/001"
+
+
+def test_data_table_actions_alignment_is_allowlisted() -> None:
+    result = render_layout(
+        [
+            {
+                "type": "data_table",
+                "title": "Actions",
+                "width": 12,
+                "columns": [
+                    {"key": "first", "cell": "actions", "actions_align": "start"},
+                    {"key": "second", "cell": "actions", "actions_align": "unsafe"},
+                    {"key": "third", "cell": "actions"},
+                ],
+                "rows": [],
+            }
+        ]
+    )
+    assert [column["actions_align"] for column in result[0]["columns"]] == [
+        "start",
+        "end",
+        "end",
+    ]
 
 
 def test_layout_data_table_action_icons_and_tones_are_bounded() -> None:

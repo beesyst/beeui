@@ -1,20 +1,27 @@
 <div class="card">
   <div class="card-header">
     <h3 class="card-title">{{ block.title }}</h3>
+    {% if block.header_link %}
+      <div class="card-actions">
+        <a class="btn btn-ghost-secondary btn-icon" href="{{ block.header_link.href }}" aria-label="{{ block.header_link.label }}" title="{{ block.header_link.label }}">
+          <i class="ti ti-{{ block.header_link.icon }}" aria-hidden="true"></i>
+        </a>
+      </div>
+    {% endif %}
   </div>
   <div class="card-body">
-    <div class="datagrid">
+    <dl class="datagrid mb-0">
       {% for item in block["items"] %}
         <div class="datagrid-item">
-          <div class="datagrid-title">{{ item.label }}</div>
-          <div class="datagrid-content">
+          <dt class="datagrid-title text-break">{{ item.label }}</dt>
+          <dd class="datagrid-content text-break mb-0">
             {{ item.value }}
             {% if item.status %}
               <span class="badge bg-secondary-lt ms-1">{{ item.status }}</span>
             {% endif %}
-          </div>
+          </dd>
         </div>
       {% endfor %}
-    </div>
+    </dl>
   </div>
 </div>

@@ -12,14 +12,14 @@ Use this workflow after implementation and verification are complete.
 This workflow:
 
 - uses only BeeMCP;
-- is read-only;
+- keeps repositories read-only and allows isolated allowlisted test suites;
 - reviews one exact BeeUI target against one declared base branch;
 - returns one consolidated verdict.
 
 Do not:
 
 - modify files;
-- run repository commands;
+- run arbitrary commands;
 - switch branches;
 - create commits;
 - push;
@@ -238,14 +238,13 @@ The following are supporting evidence only:
 
 Current manifest, diff, files, contracts and observable implementation are authoritative.
 
-BeeMCP does not execute tests.
+When needed for review, verify the exact `target` and the available allowlisted `suite`, use `start_test_suite` to run it in isolation and collect the result with `get_test_result`. Apply the verification rules in `AGENTS.md`.
 
 For supplied test or smoke output:
 
 - name the reported command;
 - identify it as supplied evidence;
-- verify whether it covers the required scenario;
-- do not claim MCP ran it.
+- verify whether it covers the required scenario.
 
 Evaluate every Acceptance Criterion as:
 
@@ -315,7 +314,7 @@ Before issuing a verdict, confirm:
 - relevant unchanged contracts and callers read;
 - applicable additional targets evaluated;
 - every Acceptance Criterion evaluated;
-- supplied verification evidence evaluated;
+- verification evidence evaluated;
 - dependency declaration and version scope checked, with `uv.lock` absent from inventory unless dependency change is approved;
 - package and static impact checked when applicable;
 - all blockers consolidated.
@@ -375,7 +374,7 @@ Then provide:
 8. Решение о закрытии;
 9. Явные дальнейшие действия: commit проверенных изменений, push feature branch, создание или обновление PR, ожидание CI и squash merge после approval.
 
-Do not claim that MCP ran tests or smoke commands.
+Report direct BeeMCP test runs by suite and outcome. Label supplied test and smoke output as reported evidence.
 
 ### ТРЕБУЮТСЯ ИЗМЕНЕНИЯ
 
@@ -532,7 +531,7 @@ When approved, complete:
 .github/PULL_REQUEST_TEMPLATE/pr.md
 ```
 
-Use only inspected implementation and supplied verification evidence.
+Use only inspected implementation and verification evidence from direct BeeMCP test runs or supplied results.
 
 The completed PR body must accurately represent:
 

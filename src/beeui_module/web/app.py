@@ -29,6 +29,7 @@ from beeui_module.pages.models import BeeUiConfig, BeeUiPage
 from beeui_module.pages.product_console import register_product_console_routes
 from beeui_module.pages.router import (
     NavigationVisibilityResolver,
+    build_console_account,
     register_adapter_custom_pages,
     register_configured_pages,
 )
@@ -202,6 +203,7 @@ def create_beeui_app(
         )
 
     templates = Jinja2Templates(directory=str(_resolve_templates_dir()))
+    templates.env.globals["build_console_account"] = build_console_account
     templates.env.autoescape = bool(security_cfg["html_autoescape"])
     templates.env.globals["prefixed_internal_href"] = prefix_internal_href
     templates.env.globals["translate"] = translate
@@ -528,7 +530,13 @@ def _register_protected_post_routes(
 
         if isinstance(result, AdapterErrorResult):
             code = str(result.error.get("code", "adapter_error"))
-            status = 501 if code == "unavailable" else 502
+            status = (
+                400
+                if code in {"invalid_input", "input_not_saved"}
+                else 501
+                if code == "unavailable"
+                else 502
+            )
             if code == "unavailable":
                 code = "feature_unavailable"
             return JSONResponse(

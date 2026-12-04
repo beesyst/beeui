@@ -17,6 +17,7 @@ from beeui_module.blocks.layout_renderer import (
 from beeui_module.blocks.registry import resolve_page_blocks
 from beeui_module.pages.config import is_custom_route_reserved_path
 from beeui_module.pages.links import (
+    ALLOWED_PRESERVED_PARAMS,
     add_preserved_params_to_href,
     effective_external_prefix,
     prefix_internal_href,
@@ -74,10 +75,32 @@ def resolve_locale(
     return _resolve_locale(request, locale_cfg.default, locale_cfg.available)
 
 
+def build_console_account(
+    request: Request, route_prefix: str, locale: str, *, workspace: bool = False
+) -> dict[str, str | None] | None:
+    if not isinstance(request, Request):
+        return None
+    auth = getattr(request.app.state, "beeui_auth_service", None)
+    if not (auth and auth.enabled and (auth.profile_enabled or workspace)):
+        return None
+    session = auth.verify_session(request.cookies.get(auth.cookie_name()))
+    if session is None:
+        return None
+    return {
+        "name": auth.display_name(session),
+        "role": session.role.value,
+        "href": f"{route_prefix}/profile?lang={locale}"
+        if auth.profile_enabled
+        else None,
+    }
+
+
 def _build_language_switcher(
     request: Request,
     locale_cfg: LocaleConfig,
     route_prefix: str,
+    *,
+    preserve: frozenset[str] | None = None,
 ) -> list[dict[str, object]] | None:
     if len(locale_cfg.available) <= 1:
         return None
@@ -88,7 +111,9 @@ def _build_language_switcher(
             {
                 "lang": lang,
                 "label": lang.upper(),
-                "href": build_lang_switch_href(request, lang, route_prefix),
+                "href": build_lang_switch_href(
+                    request, lang, route_prefix, preserve=preserve
+                ),
                 "active": lang == current,
             }
         )
@@ -595,9 +620,11 @@ def register_adapter_custom_pages(
                 str(request.url.path),
             )
             has_layout = bool(layout_blocks)
-
             locale = resolve_locale(request, ui_config.locale)
-
+            workspace_full_bleed = (
+                len(layout_blocks) == 1
+                and layout_blocks[0]["type"] == "canvas_workspace"
+            )
             page_tabs_data = _resolve_page_tabs_data(
                 _page,
                 request,
@@ -640,6 +667,7 @@ def register_adapter_custom_pages(
                 "shell_classes": shell_classes,
                 "has_layout": has_layout,
                 "layout_blocks": layout_blocks,
+                "workspace_full_bleed": workspace_full_bleed,
                 "has_charts": has_charts,
                 "has_date_ranges": has_date_ranges,
                 "has_blocks": False,
@@ -655,7 +683,14 @@ def register_adapter_custom_pages(
                     else None
                 ),
                 "language_switcher": _build_language_switcher(
-                    request, ui_config.locale, effective_prefix
+                    request,
+                    ui_config.locale,
+                    effective_prefix,
+                    preserve=ALLOWED_PRESERVED_PARAMS | {"panel"}
+                    if workspace_full_bleed
+                    and request.query_params.get("panel")
+                    == layout_blocks[0]["active_panel"]
+                    else None,
                 ),
                 "error": None,
                 "warnings": [],

@@ -1,0 +1,33 @@
+  <div class="modal modal-blur" tabindex="-1" aria-labelledby="{{ inspector_prefix }}-inspector-title" data-chat-inspector data-loading="{{ 'Загрузка…' if ru else 'Loading…' }}" data-unavailable="{{ 'Недоступно' if ru else 'Unavailable' }}" data-duration-unit="{{ 'с' if ru else 's' }}" data-copy-label="{{ 'Скопировать' if ru else 'Copy' }}" data-copied-label="{{ 'Скопировано' if ru else 'Copied' }}">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header"><h3 class="modal-title text-break" id="{{ inspector_prefix }}-inspector-title" data-inspector-title>{{ inspector_label }}</h3><button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="{{ close_label }}"></button></div>
+        <div class="modal-body">
+          <p class="text-secondary" data-inspector-notice role="status"></p>
+          {% set sections = {'overview': ('Обзор' if ru else 'Overview'), 'checks': ('Проверки' if ru else 'Checks'), 'events': ('Хронология' if ru else 'Timeline / Events'), 'logs': ('Журнал' if ru else 'Logs'), 'technical': ('Технические детали' if ru else 'Technical Details'), 'connections': ('Связи' if ru else 'Connections')} %}
+          <div class="row g-2">
+            {% for key, title in sections.items() %}
+            <section class="{{ 'col-12 col-lg-6' if key in ('overview', 'checks', 'events', 'logs') else 'col-12' }}" data-inspector-section="{{ key }}" hidden>
+              <div class="card card-sm"><div class="card-body">
+                {% if key in ('technical', 'connections') %}<details><summary class="fw-semibold">{{ title }}</summary>{% else %}<h4 class="mb-2">{{ title }}</h4>{% endif %}
+                <div class="{{ 'vstack gap-2' if key == 'logs' else 'datagrid beeui-inspector-datagrid' }}" data-inspector-rows></div>
+                <p class="mb-0 text-secondary" data-inspector-empty hidden>{{ ('Записи журнала отсутствуют' if ru else 'No log entries available') if key == 'logs' else ('Недоступно' if ru else 'Unavailable') }}</p>
+                {% if key in ('technical', 'connections') %}</details>{% endif %}
+              </div></div>
+            </section>
+            {% if key == 'checks' %}
+            <section class="col-12" data-inspector-table hidden>
+              <div class="card card-sm">
+                <div class="card-header"><h4 class="card-title" id="{{ inspector_prefix }}-inspector-checks">{{ 'Детали проверок' if ru else 'Check details' }}</h4></div>
+                <div class="table-responsive">
+                  <table class="table table-sm table-vcenter card-table" aria-labelledby="{{ inspector_prefix }}-inspector-checks"><thead></thead><tbody></tbody></table>
+                </div>
+              </div>
+            </section>
+            {% endif %}
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>

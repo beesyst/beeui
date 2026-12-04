@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import importlib.util
+import shutil
 from pathlib import Path
+
+import pytest
 
 from beeui_module.core.paths import (
     CONFIG_DIR,
@@ -33,3 +37,18 @@ def test_path_constants_point_to_project_subdirectories() -> None:
     assert CONFIG_DIR == project_root(Path(__file__)) / "config"
     assert LOGS_DIR == project_root(Path(__file__)) / "logs"
     assert STORAGE_DIR == project_root(Path(__file__)) / "storage"
+
+
+def test_installed_paths_module_import_does_not_require_source_tree(tmp_path) -> None:
+    source = Path(__file__).parents[1] / "src/beeui_module/core/paths.py"
+    installed = tmp_path / "beeui_module/core/paths.py"
+    installed.parent.mkdir(parents=True)
+    shutil.copyfile(source, installed)
+    spec = importlib.util.spec_from_file_location("installed_beeui_paths", installed)
+    assert spec is not None and spec.loader is not None, (
+        "Installed paths module must be loadable"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with pytest.raises(FileNotFoundError):
+        module.project_root()

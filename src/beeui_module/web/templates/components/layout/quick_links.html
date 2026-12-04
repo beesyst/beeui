@@ -1,4 +1,4 @@
-<div class="card">
+<div class="card" data-quick-links>
   <div class="card-header">
     <h3 class="card-title">{{ block.title }}</h3>
   </div>
@@ -6,7 +6,9 @@
     {% if block["items"] %}
       {% for item in block["items"] %}
         <div class="list-group-item">
-          {% if item.href %}
+          {% if item.href and item.inspector_id %}
+            <button type="button" class="btn btn-link p-0" data-quick-inspect="{{ url_prefix }}{{ item.href }}" data-inspection-id="{{ item.inspector_id }}">{{ item.label }}</button>
+          {% elif item.href %}
             <a href="{{ url_prefix }}{{ item.href }}" class="text-reset text-decoration-none d-block">{{ item.label }}</a>
           {% else %}
             <span class="text-secondary">{{ item.label }}</span>
@@ -17,4 +19,11 @@
       <div class="list-group-item text-secondary">{% if locale == 'ru' %}Нет доступных ссылок.{% else %}No links available.{% endif %}</div>
     {% endif %}
   </div>
+  {% if block['items'] | selectattr('inspector_id') | list %}
+  {% set ru = locale == 'ru' %}
+  {% set inspector_prefix = 'beeui-quick-' ~ section_index %}
+  {% set inspector_label = 'Инспектор' if ru else 'Inspector' %}
+  {% set close_label = 'Закрыть' if ru else 'Close' %}
+  {% include "components/execution_inspector.html" %}
+  {% endif %}
 </div>

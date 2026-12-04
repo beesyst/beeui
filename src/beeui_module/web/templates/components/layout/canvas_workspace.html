@@ -1,0 +1,118 @@
+{% from "components/primitives/icon.html" import tabler_icon %}
+{% set ru = locale == 'ru' %}
+{% set workspace_id = 'beeui-workspace-' ~ (section_index | default(0)) %}
+<div class="beeui-canvas-workspace" id="{{ workspace_id }}" data-canvas-workspace
+     data-active-panel="{{ block.active_panel or '' }}"{% if block.case_selector.status_href %} data-workspace-status-href="{{ block.case_selector.status_href }}"{% endif %}{% if block.case_id %}
+     data-workspace-case-id="{{ block.case_id }}"{% endif %}>
+  {% if not block.case_id %}
+  <section class="p-3" data-workspace-launcher>
+    {% if block.case_selector.new_action %}
+    <p data-workspace-bootstrap-status role="status">{{ 'Открываем новый кейс…' if ru else 'Opening a new Case…' }}</p>
+    <p class="text-danger" data-workspace-case-error role="alert" hidden></p>
+    <button class="btn btn-primary" type="button" hidden data-workspace-new-case='{{ block.case_selector.new_action | tojson }}'>{{ 'Повторить' if ru else 'Retry' }}</button>
+    {% else %}
+    <p>{{ 'Создание кейса недоступно.' if ru else 'Case creation is unavailable.' }}</p>
+    {% endif %}
+  </section>
+  {% else %}
+  <div class="beeui-workspace-canvas">
+    {% with block = block.canvas, section_index = workspace_id ~ '-graph', canvas_view = true %}
+      {% include "components/layout_block.html" %}
+    {% endwith %}
+  </div>
+  <div class="btn-group beeui-workspace-case-header" role="group" aria-label="{{ 'Управление кейсом' if ru else 'Case controls' }}" data-workspace-case-header>
+    <button class="btn btn-sm btn-white text-truncate" type="button" data-workspace-case-title{% if block.case_selector.rename and not block.case_selector.rename.disabled %} data-workspace-title-rename='{{ block.case_selector.rename | tojson }}'{% else %} disabled{% endif %}>
+      {{ block.case_selector.title }}
+    </button>
+    <button class="btn btn-sm btn-white btn-icon" type="button" aria-label="{{ 'Новый кейс' if ru else 'New Case' }}"{% if block.case_selector.new_action %} data-workspace-new-case='{{ block.case_selector.new_action | tojson }}'{% else %} disabled{% endif %}><i class="ti ti-plus" aria-hidden="true"></i></button>
+      <button class="btn btn-sm btn-white btn-icon" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" aria-label="{{ 'Действия кейса' if ru else 'Case actions' }}"><i class="ti ti-dots" aria-hidden="true"></i></button>
+      <div class="dropdown-menu p-2 shadow" data-workspace-case-menu>
+      <div class="dropdown dropend">
+      <button class="dropdown-item dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" data-workspace-cases-toggle aria-expanded="false"><i class="ti ti-folders me-2" aria-hidden="true"></i>{{ 'Кейсы' if ru else 'Cases' }}</button>
+      <div class="dropdown-menu p-2 beeui-workspace-cases-submenu">
+      <input class="form-control form-control-sm mb-2" type="search" maxlength="128" data-workspace-case-search placeholder="{{ 'Поиск кейсов' if ru else 'Search Cases' }}" aria-label="{{ 'Поиск кейсов' if ru else 'Search Cases' }}">
+      <div class="list-group list-group-flush beeui-workspace-case-list" data-workspace-case-list{% if block.case_selector.list_href %} data-workspace-cases-href="{{ block.case_selector.list_href }}"{% endif %}>
+      {% for item in block.case_selector["items"] %}
+        <div class="list-group-item d-flex gap-2 align-items-center" data-workspace-case-item="{{ item.id }}" data-case-search="{{ item.title | lower }} {{ item.id | lower }}">
+          <a class="text-reset text-decoration-none flex-fill text-truncate" href="{{ item.href }}"{% if item.active %} aria-current="page"{% endif %}><span data-workspace-row-title>{{ item.title }}</span>{% if item.active %}<i class="ti ti-check ms-1" aria-hidden="true"></i>{% endif %}</a>
+          {% if item.rename and not item.rename.disabled %}
+          <div class="dropdown beeui-workspace-row-actions">
+            <button class="btn btn-sm btn-icon btn-ghost-secondary" type="button" data-workspace-row-toggle aria-expanded="false" aria-label="{{ ('Действия: ' if ru else 'Actions: ') ~ item.title }}"><i class="ti ti-dots" aria-hidden="true"></i></button>
+            <div class="dropdown-menu dropdown-menu-end">
+              <button class="dropdown-item" type="button" data-workspace-rename='{{ item.rename | tojson }}'>{{ item.rename.label }}</button>
+              <button class="dropdown-item text-danger" type="button"{% if item.delete %} data-workspace-delete='{{ item.delete | tojson }}'{% else %} disabled{% endif %}>{{ 'Удалить' if ru else 'Delete' }}</button>
+            </div>
+          </div>
+          {% endif %}
+        </div>
+      {% endfor %}
+      </div>
+      </div>
+      </div>
+      <button class="dropdown-item" type="button" disabled aria-disabled="true"><i class="ti ti-file-import me-2" aria-hidden="true"></i>{{ 'Импорт' if ru else 'Import' }}</button>
+      <button class="dropdown-item" type="button" disabled aria-disabled="true"><i class="ti ti-file-export me-2" aria-hidden="true"></i>{{ 'Экспорт' if ru else 'Export' }}</button>
+      <button class="dropdown-item" type="button" disabled aria-disabled="true"><i class="ti ti-share-3 me-2" aria-hidden="true"></i>{{ 'Поделиться' if ru else 'Share' }}</button>
+      <div class="dropdown-divider"></div>
+      <button class="dropdown-item" type="button"{% if block.case_selector.duplicate %} data-workspace-rename='{{ block.case_selector.duplicate | tojson }}'{% else %} disabled{% endif %}><i class="ti ti-copy me-2" aria-hidden="true"></i>{{ 'Дублировать' if ru else 'Duplicate' }}</button>
+      <button class="dropdown-item text-danger" type="button"{% if block.case_selector.delete %} data-workspace-delete='{{ block.case_selector.delete | tojson }}'{% else %} disabled{% endif %}><i class="ti ti-trash me-2" aria-hidden="true"></i>{{ 'Удалить' if ru else 'Delete' }}</button>
+      </div>
+  </div>
+  <p class="beeui-workspace-case-error text-danger small" data-workspace-case-error role="alert" hidden></p>
+  {% if block.chat %}
+  <section class="beeui-canvas-chat card shadow-sm" data-canvas-chat data-mode="compact"
+           aria-label="{{ block.chat.labels.conversation or ('Диалог' if ru else 'Conversation') }}">
+    <div data-chat-resize="top" class="beeui-chat-resize beeui-chat-resize-top" aria-hidden="true"></div>
+    <div data-chat-resize="left" class="beeui-chat-resize beeui-chat-resize-left" aria-hidden="true"></div>
+    <div data-chat-resize="right" class="beeui-chat-resize beeui-chat-resize-right" aria-hidden="true"></div>
+    <div class="beeui-canvas-chat-toolbar">
+      <button type="button" class="btn btn-sm btn-icon btn-ghost-secondary ms-auto" data-canvas-chat-dock
+              data-dock-label="{{ 'Закрепить справа' if ru else 'Dock on the right' }}"
+              data-center-label="{{ 'Вернуть в центр' if ru else 'Return to center' }}"
+              aria-label="{{ 'Закрепить справа' if ru else 'Dock on the right' }}"
+              title="{{ 'Закрепить справа' if ru else 'Dock on the right' }}">
+        <i class="ti ti-layout-sidebar-right" aria-hidden="true"></i>
+      </button>
+    </div>
+    {% with block = block.chat, canvas_chat = true %}
+      {% include "components/layout/chat_workspace.html" %}
+    {% endwith %}
+  </section>
+  {% elif block.chat_notice %}
+  <p class="beeui-canvas-chat card shadow-sm p-2 mb-0">{{ block.chat_notice }}</p>
+  {% endif %}
+  <aside class="beeui-workspace-panels card{% if workspace_full_bleed %} offcanvas-lg offcanvas-end{% endif %}"
+         tabindex="-1" data-workspace-panels{% if not block.active_panel %} hidden{% endif %}>
+    <div class="beeui-workspace-panel-resize" data-workspace-panel-resize role="separator"
+         aria-orientation="vertical" tabindex="0" aria-valuemin="280" aria-valuemax="720"
+         aria-valuenow="380" aria-label="{{ 'Изменить ширину панели' if ru else 'Resize panel width' }}"></div>
+    {% for panel in block.panels %}
+    {% set panel_id = workspace_id ~ '-' ~ panel.id %}
+    <section id="{{ panel_id }}" data-workspace-panel="{{ panel.id }}" aria-labelledby="{{ panel_id }}-heading"
+             {% if block.active_panel != panel.id %}hidden{% endif %}>
+      <header class="card-header gap-2">
+        <h2 class="card-title me-auto" id="{{ panel_id }}-heading" tabindex="-1">{{ panel.label }}</h2>
+        <button type="button" class="btn-close" data-workspace-close
+                aria-label="{{ 'Закрыть панель' if ru else 'Close panel' }}"></button>
+      </header>
+      <div class="card-body d-grid gap-3">
+        {% for child in panel.children %}
+          {% with block = child, section_index = panel_id ~ '-' ~ loop.index0 %}
+            {% include "components/layout_block.html" %}
+          {% endwith %}
+        {% endfor %}
+      </div>
+    </section>
+    {% endfor %}
+  </aside>
+  <nav class="beeui-workspace-rail" aria-label="{{ 'Панели рабочего пространства' if ru else 'Workspace panels' }}">
+    {% for panel in block.panels %}
+    <button type="button" class="btn btn-icon btn-ghost-secondary" data-workspace-tool="{{ panel.id }}"
+            aria-controls="{{ workspace_id }}-{{ panel.id }}" aria-label="{{ panel.label }}"
+            aria-expanded="{{ 'true' if block.active_panel == panel.id else 'false' }}"
+            title="{{ panel.label }}">
+      {{ tabler_icon(panel.icon, 'icon') }}
+    </button>
+    {% endfor %}
+  </nav>
+  {% endif %}
+</div>

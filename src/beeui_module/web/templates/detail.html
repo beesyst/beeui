@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ page_title }} · {{ app_title }}{% endblock %}
 {% block content %}
-{% include "components/page_header.html" %}
+{% with wrap_title = true %}{% include "components/page_header.html" %}{% endwith %}
 
 <div class="page-body">
   <div class="{{ layout.container_class }}">
@@ -27,11 +27,13 @@
     </div>
     {% endif %}
 
-    {% if has_sections %}
+    {% if has_sections or detail_blocks %}
     <div class="row row-deck row-cards g-3 beeui-detail-sections">
       {% for section in sections %}
         {% set section_index = loop.index0 %}
-        {% if section["kind"] == "key_value" %}
+        {% if section["kind"] in ("investigation_graph", "technical_logs") %}
+        {% include "components/research_section.html" %}
+        {% elif section["kind"] == "key_value" %}
         <div class="col-12 col-lg-6">
           <div class="card">
             {% if section.get("title") %}
@@ -122,6 +124,7 @@
                     {% else %}
                     {{ item["display"] }}
                     {% endif %}
+                    {% if item.get("copy") %}<button type="button" class="btn btn-sm btn-ghost-secondary" data-detail-copy="{{ item['value'] }}">{{ 'Скопировать' if locale == 'ru' else 'Copy' }}</button>{% endif %}
                   </div>
                 </div>
                 {% endfor %}
@@ -209,6 +212,12 @@
 
         {% endif %}
       {% endfor %}
+      {% for block in detail_blocks %}
+      <div class="{{ block.width_class }}">
+        {% set section_index = loop.index0 %}
+        {% include "components/layout_block.html" %}
+      </div>
+      {% endfor %}
     </div>
 
     {% else %}
@@ -220,4 +229,6 @@
 
   </div>
 </div>
+{% endblock %}
+{% block scripts %}
 {% endblock %}

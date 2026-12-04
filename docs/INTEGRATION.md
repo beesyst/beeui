@@ -145,6 +145,8 @@ The UI invokes only BeeUI's existing feature-gated and CSRF-protected transport:
 
 For auth-enabled installations, session, sufficient role and CSRF are validated before product callbacks. A product action may be presented only through a bounded action ID, allowlisted fields/args and supported UI behavior. It must be validated again by the product on execution, including resource ownership, current approval, rate/budget limits, concurrency and audit.
 
+An embedded product may use BeeUI's existing AuthService and signed session cookie for password sign-in. The optional signed `auth_version` defaults to zero for older cookies. The product validates the version and owns credential storage, session revocation and authorization. BeeUI delegates logout revocation to the configured service and requires CSRF for installations with the profile contract enabled. Console pages share the Sidebar account menu with the authenticated principal's display name from AuthService, locale and theme preferences, authorized navigation and a link to the product's local `/profile`. The profile link requires an enabled profile contract and a verified session.
+
 A button, a successful preview or a client-side target check is not proof that the product permits the operation. Do not move external provider calls or credentials into BeeUI.
 
 ## Product integration examples

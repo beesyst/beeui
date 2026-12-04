@@ -19,6 +19,10 @@ _DEFAULT_COOKIE_SAMESITE = "lax"
 
 
 class AuthService:
+    password_login_enabled = False
+    profile_enabled = False
+    require_login_https = False
+
     def __init__(self, settings_auth: dict[str, Any]) -> None:
         self._enabled = bool(settings_auth.get("enabled", False))
         self._session_secret: str | None = settings_auth.get("session_secret")
@@ -96,6 +100,8 @@ class AuthService:
         self,
         user_id: str,
         role: UserRole,
+        *,
+        auth_version: int = 0,
     ) -> tuple[SessionData | None, str | None]:
         if not self._enabled:
             return None, None
@@ -108,6 +114,7 @@ class AuthService:
             user_id=user_id,
             role=role,
             csrf_token=csrf_token,
+            auth_version=auth_version,
         )
         cookie = create_session_cookie(session, self._session_secret or "")
         logger.info(
@@ -116,6 +123,12 @@ class AuthService:
             role.value,
         )
         return session, cookie
+
+    def revoke_session(self, session: SessionData) -> None:
+        pass
+
+    def display_name(self, session: SessionData) -> str:
+        return session.user_id
 
     def verify_session(self, cookie: str | None) -> SessionData | None:
         if not self._enabled or not cookie:

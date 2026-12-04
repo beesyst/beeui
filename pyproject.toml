@@ -43,6 +43,8 @@ where = ["src"]
     "static/vendor/tabler-icons/**/*",
     "static/vendor/apexcharts/**/*",
     "static/vendor/litepicker/**/*",
+    "static/vendor/cytoscape/*",
+    "static/vendor/xterm/*",
 ]
 
 [tool.pytest.ini_options]

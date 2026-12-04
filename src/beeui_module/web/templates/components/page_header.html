@@ -2,13 +2,13 @@
   <div class="{{ layout.container_class }}">
     <div class="row g-2 align-items-center">
       <div class="col">
-        <h2 class="page-title">{{ page_title }}</h2>
+        <h2 class="page-title{% if wrap_title %} text-break{% endif %}">{{ page_title }}</h2>
         {% if page_subtitle %}
         <div class="text-secondary mt-1">{{ page_subtitle }}</div>
         {% endif %}
       </div>
       <div class="col-auto">
-        {% if language_switcher %}
+        {% if language_switcher and not console_account %}
         <div class="beeui-language-switcher">
           {% for lang_item in language_switcher %}
           {% if lang_item.active %}
