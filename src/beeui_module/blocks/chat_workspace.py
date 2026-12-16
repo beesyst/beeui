@@ -109,6 +109,7 @@ def normalize_messages(value: Any) -> list[dict]:
                 "timestamp": timestamp,
                 "details": _text(item.get("details", ""), 4096),
                 "details_label": _text(item.get("details_label", "")),
+                **({"details_open": True} if item.get("details_open") is True else {}),
                 "links": [
                     {"label": _text(link.get("label")), "href": _link(link.get("href"))}
                     for link in _items(item.get("links", []), 8)
@@ -323,6 +324,21 @@ def _composer(value: Any, *, controls: bool = True) -> dict:
         raise ValueError("Invalid composer variant")
     if type(value.get("sensitive", False)) is not bool:
         raise ValueError("Invalid composer sensitivity")
+    result_field = value.get("result_field")
+    canvas_safe = value.get("canvas_safe")
+    if result_field is not None and (
+        value.get("action_id") != "beescan_idor_result_reveal"
+        or result_field != "api_key"
+        or canvas_safe is not True
+    ):
+        raise ValueError("Invalid one-time result action")
+    if canvas_safe is not None and (
+        type(canvas_safe) is not bool
+        or canvas_safe is not True
+        or value.get("action_id")
+        not in {"beescan_idor_result_reveal", "beescan_investigate"}
+    ):
+        raise ValueError("Invalid canvas-safe action")
     menu = value.get("menu") if controls else None
     if menu is not None:
         if not isinstance(menu, dict):
@@ -385,6 +401,37 @@ def _composer(value: Any, *, controls: bool = True) -> dict:
     primary = value.get("primary") if controls else None
     if primary is not None:
         primary = _composer(primary, controls=False)
+    hints = None
+    hint_state = value.get("hint_state")
+    if controls and "hints" in value:
+        if hint_state not in {
+            "empty",
+            "discovery",
+            "login_required",
+            "login_refused",
+            "authenticated",
+            "partial",
+            "finding_available",
+        }:
+            raise ValueError("Invalid canvas hint state")
+        hints = []
+        for item in _items(value.get("hints"), 3):
+            kind = item.get("kind")
+            label = _text(item.get("label"), 80)
+            if not label.strip():
+                raise ValueError("Invalid canvas hint")
+            if kind == "chat":
+                message = _text(item.get("message"), 256)
+                hints.append({"kind": kind, "label": label, "message": message})
+            elif kind == "panel" and item.get("panel") in {
+                "overview",
+                "network",
+                "results",
+                "terminal",
+            }:
+                hints.append({"kind": kind, "label": label, "panel": item["panel"]})
+            else:
+                raise ValueError("Invalid canvas hint action")
     return {
         "variant": variant,
         "submit_on_enter": value.get("submit_on_enter") is True,
@@ -408,6 +455,14 @@ def _composer(value: Any, *, controls: bool = True) -> dict:
         **(
             {"sync_href": _link(value["sync_href"])}
             if controls and value.get("sync_href") is not None
+            else {}
+        ),
+        **({"hint_state": hint_state, "hints": hints} if hints is not None else {}),
+        **(
+            {"result_field": result_field, "canvas_safe": True}
+            if result_field is not None
+            else {"canvas_safe": True}
+            if canvas_safe is True
             else {}
         ),
     }
@@ -449,6 +504,34 @@ def render_chat_workspace(raw: dict, width_class: str) -> dict:
             "interval_ms": interval,
             "max_attempts": attempts,
         }
+    message_pagination = raw.get("message_pagination")
+    if message_pagination is not None:
+        if not isinstance(message_pagination, dict):
+            raise ValueError("Invalid message pagination")
+        links = []
+        for item in _items(message_pagination.get("links", []), 4):
+            links.append(
+                {"label": _text(item.get("label"), 80), "href": _link(item.get("href"))}
+            )
+        message_pagination = {
+            "label": _text(message_pagination.get("label"), 128),
+            "load_label": _text(message_pagination.get("load_label"), 80),
+            "status": _text(message_pagination.get("status"), 80),
+            "links": links,
+        }
+    message_pagination_bootstrap = (
+        {
+            "label": message_pagination["label"],
+            "load_label": message_pagination["load_label"],
+            "status": "",
+            "links": [
+                {"label": "", "href": item["href"]}
+                for item in message_pagination["links"]
+            ],
+        }
+        if message_pagination is not None
+        else None
+    )
     labels = raw.get("labels", {})
     if not isinstance(labels, dict):
         raise ValueError("Invalid workspace labels")
@@ -468,8 +551,11 @@ def render_chat_workspace(raw: dict, width_class: str) -> dict:
     message_style = raw.get("message_style", "standard")
     if message_style not in {"standard", "conversation"}:
         raise ValueError("Invalid message presentation")
+    message_count = raw.get("message_count", len(raw.get("messages", [])))
+    if type(message_count) is not int or not 0 <= message_count <= 1000000:
+        raise ValueError("Invalid message count")
     errors = raw.get("errors", {})
-    if not isinstance(errors, dict) or len(errors) > 16:
+    if not isinstance(errors, dict) or len(errors) > 17:
         raise ValueError("Invalid workspace errors")
     errors = {_id(key): _text(value, 512) for key, value in errors.items()}
     result = {
@@ -482,6 +568,7 @@ def render_chat_workspace(raw: dict, width_class: str) -> dict:
         "errors": errors,
         "history": history,
         "messages": normalize_messages(raw.get("messages", [])),
+        "message_count": message_count,
         "empty_message": _text(raw.get("empty_message", ""), 1024),
         "history_notice": _text(raw.get("history_notice", ""), 1024),
         "labels": {
@@ -504,6 +591,8 @@ def render_chat_workspace(raw: dict, width_class: str) -> dict:
         "context": normalize_context(raw.get("context")),
         "composer": _composer(raw.get("composer")),
         "refresh": refresh,
+        "message_pagination": message_pagination,
+        "message_pagination_bootstrap": message_pagination_bootstrap,
     }
 
     if len(json.dumps(result).encode()) > 131072:
@@ -515,6 +604,9 @@ def resolve_chat_links(block: dict, prefix: str) -> None:
     for item in block["history"]:
         item["href"] = prefix_internal_href(prefix, item["href"])
     block["new_href"] = prefix_internal_href(prefix, block["new_href"])
+    if block["message_pagination"]:
+        for link in block["message_pagination"]["links"]:
+            link["href"] = prefix_internal_href(prefix, link["href"])
     for value in (block["refresh"], block["search"], block["composer"]["navigate"]):
         if value:
             value["href"] = prefix_internal_href(prefix, value["href"])

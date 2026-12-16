@@ -995,6 +995,27 @@ def test_research_sections_reject_unsafe_inconsistent_and_oversized_payloads():
     node = {"id": "one", "kind": "group", "label": "Group"}
     edge = {"id": "edge", "source": "one", "target": "missing", "label": "Recorded"}
     graph = {"kind": "investigation_graph", "nodes": [node]}
+    entity = {
+        "id": "entity:one",
+        "kind": "entity",
+        "entity_type": "resource",
+        "evidence_count": 2,
+        "label": "/account",
+        "href": "/beescan?tab=network",
+    }
+    entity_graph = {
+        "kind": "investigation_graph",
+        "nodes": [node, entity],
+        "edges": [
+            {
+                "id": "relation:one",
+                "source": "one",
+                "target": "entity:one",
+                "relation": "links_to",
+                "label": "Links to",
+            }
+        ],
+    }
     entry = {
         "timestamp": "2026-11-20T01:02:03Z",
         "level": "INFO",
@@ -1006,7 +1027,7 @@ def test_research_sections_reject_unsafe_inconsistent_and_oversized_payloads():
         graph | {"canvas_key": "case:unscoped"},
         graph | {"edges": [edge]},
         graph | {"nodes": [node, node]},
-        graph | {"nodes": [node] * 151},
+        graph | {"nodes": [node] * 26},
         graph | {"edges": [edge | {"id": "one", "target": "one"}]},
         *(
             graph | {"nodes": [node | {"href": href}]}
@@ -1023,6 +1044,8 @@ def test_research_sections_reject_unsafe_inconsistent_and_oversized_payloads():
         graph | {"nodes": [node | {"label": "a\x00b"}]},
         graph
         | {"nodes": [node | {"inspector_href": "/inspect", "inspector_id": "one"}]},
+        graph
+        | {"nodes": [entity | {"inspector_href": "/inspect", "inspector_id": "one"}]},
         graph
         | {
             "nodes": [
@@ -1046,6 +1069,127 @@ def test_research_sections_reject_unsafe_inconsistent_and_oversized_payloads():
         ]
     assert normalize_sections([{"kind": []}]) == []
     assert len(normalize_sections([logs] * 10)) == 8
+    normalized = normalize_sections([entity_graph])[0]
+
+    finding = entity | {
+        "entity_type": "finding",
+        "inspector_href": "/api/beescan/execution?run=one",
+        "inspector_id": "execution-one",
+        "provenance_note": "Evidence link to a resource is unconfirmed.",
+    }
+    finding_graph = normalize_sections([graph | {"nodes": [finding], "edges": []}])[0]
+    assert finding_graph["nodes"][0]["inspector_href"] == finding["inspector_href"]
+    assert finding_graph["nodes"][0]["provenance_note"] == finding["provenance_note"]
+    assert normalized["state"] == "ready"
+    assert normalized["nodes"][1]["entity_type"] == "resource"
+    assert normalized["nodes"][1]["evidence_count"] == 2
+    assert normalized["edges"][0]["relation"] == "links_to"
+    for invalid_entity in (
+        entity | {"evidence_count": 0},
+        entity | {"evidence_count": True},
+        entity | {"entity_type": "made_up"},
+        entity | {"href": "//outside.example"},
+    ):
+        assert (
+            normalize_sections(
+                [{"kind": "investigation_graph", "nodes": [invalid_entity]}]
+            )[0]["state"]
+            == "rejected"
+        )
+    assert (
+        normalize_sections(
+            [
+                entity_graph
+                | {"edges": [entity_graph["edges"][0] | {"relation": "invented"}]}
+            ]
+        )[0]["state"]
+        == "rejected"
+    )
+
+
+def test_security_graph_counts_host_service_and_secondary_evidence_edges():
+    from beeui_module.pages.detail import normalize_sections
+
+    graph = {
+        "kind": "investigation_graph",
+        "nodes": [
+            {
+                "id": "entity:host",
+                "kind": "entity",
+                "entity_type": "host",
+                "label": "fixture.test",
+                "evidence_count": 1,
+            },
+            {
+                "id": "entity:service",
+                "kind": "entity",
+                "entity_type": "service",
+                "label": "https://fixture.test",
+                "evidence_count": 1,
+            },
+            {
+                "id": "entity:finding",
+                "kind": "entity",
+                "entity_type": "finding",
+                "label": "Candidate",
+                "status": "candidate",
+                "evidence_count": 1,
+                "evidence_count_truncated": True,
+            },
+        ],
+        "edges": [
+            {
+                "id": "relation:service",
+                "source": "entity:host",
+                "target": "entity:service",
+                "relation": "service",
+                "label": "Service",
+            },
+            {
+                "id": "relation:secondary",
+                "source": "entity:service",
+                "target": "entity:finding",
+                "relation": "supports",
+                "label": "Observed relation",
+                "secondary": True,
+            },
+        ],
+        "counts": {
+            "node_count": 40,
+            "visible_node_count": 3,
+            "resource_observation_count": 1000,
+            "resource_group_count": 10,
+            "visible_resource_count": 0,
+            "static_resource_count": 5,
+            "grouped_resource_count": 990,
+            "hidden_resource_count": 10,
+            "finding_count": 1,
+            "visible_finding_count": 1,
+            "observation_count": 1000,
+            "resource_href": "/beescan?tab=network",
+        },
+    }
+
+    normalized = normalize_sections([graph])[0]
+    assert normalized["state"] == "ready"
+    assert normalized["nodes"][0]["entity_type"] == "host"
+    assert normalized["nodes"][2]["evidence_count_truncated"] is True
+    assert normalized["edges"][1]["secondary"] is True
+    assert normalized["counts"]["node_count"] == 40
+    assert normalized["counts"]["resource_href"] == "/beescan?tab=network"
+
+    invalid_nodes = [
+        {
+            "id": f"entity:{index}",
+            "kind": "entity",
+            "entity_type": "resource",
+            "label": f"/{index}",
+            "evidence_count": 1,
+        }
+        for index in range(26)
+    ]
+    invalid = graph | {"nodes": invalid_nodes, "edges": []}
+    assert normalize_sections([invalid])[0]["state"] == "rejected"
 
 
 def test_log_inspector_links_are_bound_and_respect_embedded_prefix():
@@ -1077,3 +1221,86 @@ def test_log_inspector_links_are_bound_and_respect_embedded_prefix():
             ]
             == "rejected"
         )
+
+
+def test_full_bleed_empty_graph_suppresses_empty_label_and_keeps_errors():
+    from pathlib import Path
+
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+    templates = Environment(
+        loader=FileSystemLoader(
+            str(Path(__file__).resolve().parents[1] / "src/beeui_module/web/templates")
+        ),
+        autoescape=select_autoescape(),
+    )
+    template = templates.get_template("components/research_section.html")
+    context = {
+        "locale": "ru",
+        "section_index": 0,
+        "canvas_view": False,
+        "workspace_full_bleed": True,
+    }
+    ready = {
+        "kind": "investigation_graph",
+        "state": "ready",
+        "canvas_key": "case-a",
+        "nodes": [],
+        "edges": [],
+        "entries": [],
+    }
+    rendered = template.render(**(context | {"canvas_view": True}), section=ready)
+    assert "Наблюдений пока нет" not in rendered
+    assert "No observations yet" not in rendered
+
+    incomplete = template.render(
+        **(context | {"canvas_view": True}),
+        section=ready | {"state": "incomplete"},
+    )
+    assert "Доступна только часть данных" not in incomplete
+    assert 'class="visually-hidden" data-graph-empty' in rendered
+    non_canvas_incomplete = template.render(
+        **(context | {"workspace_full_bleed": False}),
+        section=ready | {"state": "incomplete"},
+    )
+    assert "Доступна только часть данных" in non_canvas_incomplete
+    unavailable = template.render(**context, section=ready | {"state": "unavailable"})
+    assert "Недоступно" in unavailable
+
+
+def test_http_evidence_template_iterates_mapping_items():
+    from pathlib import Path
+
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+    templates = Environment(
+        loader=FileSystemLoader(
+            str(Path(__file__).resolve().parents[1] / "src/beeui_module/web/templates")
+        ),
+        autoescape=select_autoescape(),
+    )
+    rendered = templates.get_template("components/layout/http_evidence.html").render(
+        block={
+            "id": "beescan-http-evidence",
+            "title": "HTTP evidence",
+            "tabs": [
+                {
+                    "id": "request",
+                    "label": "Request",
+                    "items": [{"label": "Method", "value": "GET"}],
+                },
+                {
+                    "id": "response",
+                    "label": "Response",
+                    "items": [{"label": "HTTP Status", "value": "200"}],
+                },
+                {
+                    "id": "evidence",
+                    "label": "Evidence",
+                    "items": [{"label": "Run", "value": "run-1"}],
+                },
+            ],
+        }
+    )
+    assert all(label in rendered for label in ("Request", "Response", "Evidence"))
+    assert all(value in rendered for value in ("GET", "200", "run-1"))

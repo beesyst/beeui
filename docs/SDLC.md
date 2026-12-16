@@ -22,7 +22,8 @@ The objective is a working, reproducible, secure change with minimal process ove
 ROADMAP / observed problem / existing contract
   -> approved Issue (scope, acceptance, exclusions, risk)
   -> dedicated branch and implementation
-  -> focused tests and proportional full regression
+  -> FAST focused checks during implementation and corrections
+  -> RELEASE integrated readiness gate when related changes are complete
   -> genuine UI/API/packaging/security evidence
   -> independent final review
   -> PR and hosted CI
@@ -41,10 +42,10 @@ ROADMAP / observed problem / existing contract
 
 ### Verify
 
-- Run targeted tests for the changed contract and negative cases.
-- Run the full relevant pytest suite for runtime-risk and security-sensitive changes.
-- For routes and UI behavior, verify real HTTP responses, state transitions and browser screenshots at relevant sizes/themes/locales.
-- For CSS/JS/templates/assets, inspect the installed wheel, not just an editable source checkout.
+- Use FAST by default during implementation and correction cycles; run tests for changed contracts, behavior, failures and affected integration boundaries. Use RELEASE for the final integrated readiness gate after related changes are complete and affected repositories are ready for PR. Select the stage and test breadth according to the canonical policy in `AGENTS.md`.
+- Security-sensitive work must cover the authorization, refusal, provenance, secrets, budgets, cleanup and recovery cases relevant to its changed boundary in either stage. FAST does not waive these checks.
+- For routes and UI behavior, run focused HTTP or browser smoke during FAST when needed to prove the changed behavior. Include relevant browser E2E in RELEASE; capture screenshots when visual, viewport, theme or locale behavior is part of the changed contract.
+- For CSS/JS/templates/assets, inspect the installed wheel during RELEASE when package contents or installed behavior are part of the readiness gate. Use focused route/static checks during FAST when they prove the correction.
 - For artifact, action or auth changes, test malformed and adversarial inputs, privilege refusal, escaping and no-mutation behavior.
 - Verify `git diff --check`, the changed-file inventory and the absence of accidental secrets or unrelated vendor changes.
 - Record actual command results, failure cases and limitations in the PR.
@@ -62,8 +63,8 @@ ROADMAP / observed problem / existing contract
 | Level                  | Typical changes                                                                                                     | Minimum evidence                                                                                                      |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | **Low-risk**           | Documentation, isolated tests, presentation text without changed contracts                                          | Focused checks, links/format review and changed-file scope.                                                           |
-| **Runtime-risk**       | Adapter responses, blocks, page routing, table behavior, UI settings, static JS/CSS                                 | Focused and relevant full tests; HTTP and browser smoke; degraded states; wheel/assets where applicable.              |
-| **Security-sensitive** | Auth/session/CSRF, protected actions, artifact/path handling, untrusted rendering, secrets, dependency supply chain | Runtime-risk checks plus explicit threat/negative tests, product authority validation, redaction and security review. |
+| **Runtime-risk**       | Adapter responses, blocks, page routing, table behavior, UI settings, static JS/CSS                                 | FAST focused checks; RELEASE full required affected suites, HTTP/browser smoke and degraded-state checks; wheel/assets where applicable. |
+| **Security-sensitive** | Auth/session/CSRF, protected actions, artifact/path handling, untrusted rendering, secrets, dependency supply chain | Runtime-risk checks plus applicable authorization, refusal, provenance, redaction and threat/negative tests in FAST and RELEASE. |
 
 Risk is determined by the actual changed boundary, not by the Issue label. SAST, SCA, DAST, IAST and fuzzing are applied when they address a concrete risk; do not report an unrun check as passed. For dependency changes, review declarations and lock changes together and perform applicable supply-chain checks.
 

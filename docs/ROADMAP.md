@@ -6775,7 +6775,7 @@ Companion BeeAgent BS-21 integration is independently verified.
 
 ### Iteration 15 — Interactive Research Workspace and Investigation Graph
 
-**Status:** PLANNED
+**Status:** IN PROGRESS
 
 #### Goal
 
@@ -6922,6 +6922,30 @@ BeeAgent BS-22 demonstrates an authenticated end-to-end Research Workspace using
 Existing BeeUI consumers remain compatible.
 
 No new frontend runtime, graph database or product-specific security logic is introduced.
+
+#### P0 Case synchronization recovery — 2026-12-15
+
+**Status:** PARTIAL — NO-GO until the Browser regression gate passes.
+
+**Confirmed:** Case controls use a bounded read-only retry with backoff, stale responses are discarded, and a completed Case can be read again without Run polling. Successful reconciliation updates controls and the current message page in place, preserving the Case surface, draft and viewport. An uncertain chat POST is reconciled by GET; the POST is never repeated.
+
+**Local PASS:** Five targeted BeeUI source-contract tests cover bounded synchronization, terminal read retry, stale-response handling, draft/history preservation and unknown POST reconciliation; `node --check` passes.
+
+**NOT VERIFIED:** The Browser concurrent-update, completed-Case recovery, Login/IDOR, A/B/A navigation, delayed-response, one-time reveal, history, Login isolation and Delete regressions.
+
+The paired local vulnerable IDOR E2E stopped before Chromium launch because BeeScan was not recognized as the required local editable dependency (`local_editable_dependency_unavailable`). No Browser PASS was produced; It15 integration remains NO-GO.
+
+#### P0 final workflow recovery — 2026-12-15
+
+**Status:** PARTIAL — NO-GO until the local Browser regression gate passes.
+
+**Root cause corrected:** A terminal Graph response could be rendered from an intermediate revision, after which the Controls response stopped polling without a final Graph read. Controls could therefore be current while the rendered graph remained stale until F5.
+
+**Correction:** After terminal Controls reconciliation, BeeUI performs up to five bounded read-only Graph reads with backoff, requires the same Case revision, applies the projection in place, and compares the source projection fingerprint with the rendered graph fingerprint. Exhaustion or mismatch leaves a visible retry-only notice. The existing graph renderer retains its viewport, positions, scroll and draft behavior.
+
+**Local PASS:** `node --check src/beeui_module/web/static/js/beeui.js`; `node --check src/beeui_module/web/static/js/research.js`; `node tests/access_action_matching.js` (terminal revision/fingerprint and bounded-retry assertions); `git diff --check`.
+
+**NOT VERIFIED:** HTTP status contract tests for the detailed protected-result refusal categories stalled in the local harness and were interrupted. The managed Playwright browser could not connect to the local UI at `http://127.0.0.1:8000/beescan` (`ERR_CONNECTION_REFUSED`). The real DOM one-time result, copy/close cleanup, lost-response behavior, terminal Graph race and pre/post-F5 graph identity and coordinates remain unverified. No Browser PASS was produced; It15 integration remains NO-GO.
 
 ---
 

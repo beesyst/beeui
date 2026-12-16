@@ -233,7 +233,7 @@
     });
   });
 
-  async function requestBoundedAction(name, body, locale) {
+  async function requestBoundedAction(name, body, locale, onPost) {
     var csrfResponse = await fetch(csrfPath(), { credentials: "same-origin" });
     if (!csrfResponse.ok) throw new Error("CSRF request failed");
     var csrf = await csrfResponse.json();
@@ -241,12 +241,14 @@
     var path = actionApiPath(name);
     if (locale) path += "?lang=" + encodeURIComponent(locale);
     var postStarted = performance.now();
+    if (onPost) onPost();
     var response = await fetch(path, { method: "POST", credentials: "same-origin", headers: headers, body: JSON.stringify(body) });
     if (performance.measure) performance.measure("beeui.action.post", { start: postStarted, end: performance.now() });
     var data = await response.json().catch(function () { return {}; });
     if (!response.ok) {
       var failure = new Error((data.error || {}).message || "Action request failed");
       failure.code = (data.error || {}).code;
+      failure.status = response.status;
       throw failure;
     }
     return data;
@@ -1060,7 +1062,7 @@
       loads.push(Promise.all([
         loadRuntimeAsset("xterm-css", prefix + "/vendor/xterm/xterm.css?v=5.5.0", true),
         loadRuntimeAsset("xterm", prefix + "/vendor/xterm/xterm.js?v=5.5.0", false)
-      ]).then(function () { return loadRuntimeAsset("managed-terminal", prefix + "/js/managed_terminal.js?v=7", false); }));
+      ]).then(function () { return loadRuntimeAsset("managed-terminal", prefix + "/js/managed_terminal.js?v=8", false); }));
     }
     if (scopeContains(scope, "[data-beeui-research]")) {
       var graphAssets = scopeContains(scope, "[data-graph-canvas]")
@@ -1365,7 +1367,7 @@
     return url;
   }
   async function boundedJson(response) {
-    if (!response.ok || !response.body) throw new Error("Workspace request refused");
+    if (!response.body) throw new Error("Workspace request refused");
     var reader = response.body.getReader(), parts = [], size = 0;
     try {
       while (true) {
@@ -1378,7 +1380,15 @@
     } finally { await reader.cancel(); }
     var bytes = new Uint8Array(size), offset = 0;
     parts.forEach(function (part) { bytes.set(part, offset); offset += part.byteLength; });
-    return JSON.parse(new TextDecoder().decode(bytes));
+    var value = JSON.parse(new TextDecoder().decode(bytes));
+    if (!response.ok) {
+      var failure = new Error("Workspace request refused");
+      failure.status = response.status;
+      var code = value && (value.code || value.error && value.error.code || value.data && value.data.code);
+      if (typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(code)) failure.code = code;
+      throw failure;
+    }
+    return value;
   }
   function messageUrl(href) {
     var url = safeUrl(href), prefix = (document.body.getAttribute("data-beeui-route-prefix") || "").replace(/\/$/, "");
@@ -1399,6 +1409,7 @@
 
   function createExecutionInspector(inspector, onClose) {
     var inspectorNotice = inspector.querySelector("[data-inspector-notice]");
+    var inspectorContext = inspector.querySelector("[data-inspector-context]");
     var inspectorSections = Array.from(inspector.querySelectorAll("[data-inspector-section]"));
     var inspectorTable = inspector.querySelector("[data-inspector-table]");
     var inspectorRequest, inspectedId;
@@ -1501,10 +1512,16 @@
         section.querySelector("[data-inspector-empty]").hidden = Boolean(items.length);
       });
     }
-    async function open(id, title, href, button) {
+    async function open(id, title, href, button, context) {
       if (inspectedId || !id) return;
       inspectedId = id;
       inspector.querySelector("[data-inspector-title]").textContent = title;
+      if (inspectorContext) {
+        inspectorContext.textContent = typeof context === "string" && context.length <= 180
+          ? context
+          : "";
+        inspectorContext.hidden = inspectorContext.textContent === "";
+      }
       inspectorNotice.textContent = inspector.dataset.loading;
       inspectorNotice.hidden = false;
       inspectorTable.hidden = true;
@@ -1568,11 +1585,54 @@
       return error && Object.prototype.hasOwnProperty.call(errorLabels, error.code) ? errorLabels[error.code] : labels.failed;
     }
     function mayCarrySecret(value) {
-      return /\b(?:credentials?|login|password|пароль|cookie|bearer|session(?:[ _-]?(?:id|token|value))?)\b|https?:\/\/[^/\s@]+@|(?<![\w:/.-])(?=[A-Za-z0-9._-]*[A-Za-z])[A-Za-z0-9._-]{2,128}:(?=[^\s:/@]*[A-Za-z])[^\s:/@]{2,256}(?![\w:/.-])/i.test(value);
+      return /https?:\/\/[^/\s@]+@|\b[A-Za-z0-9._%+-]{1,64}:[A-Za-z0-9._~!$&'()*+,;=%-]{3,}\b|\bBearer\s+[A-Za-z0-9._~+\/-]+=*|\b(?:password|passwd|пароль)\s+is\s+(?!(?:required|needed|available|provided|secure|form)\b)["']?[^\s,;"'<>]{3,}|\b(?:credentials?|password|passwd|пароль|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|authorization|cookie|session(?:[_ -]?(?:id|token|value))?|secret|token)\s*[:=]\s*["']?[^\s,;"'<>]{3,}|\b(?:set-cookie|cookie)\s*:\s*[^\s,;]+=[^\s,;]+/i.test(value);
     }
     var form = workspace.querySelector("[data-chat-composer]");
-    var submit = form.querySelector("button[type=submit]");
+    var submit = form.querySelector('button[type="submit"]');
     var notice = workspace.querySelector("[data-chat-notice]");
+    var waiting = workspace.querySelector("[data-canvas-chat-waiting]");
+    var manualReadRetries = 0;
+    function setSubmitDisabled(disabled) {
+      submit.disabled = disabled || composer.disabled;
+    }
+    function offerReadRetry(error, retryRead, retryMessage) {
+      notice.replaceChildren(document.createTextNode(retryMessage || labels.read_failed || labels.result_failed || "The saved Case could not be read yet. No action was sent."));
+      notice.dataset.canvasSyncError = "true";
+      var retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn btn-sm btn-outline-secondary ms-1";
+      retry.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0 ? "Повторить чтение" : "Retry reading";
+      retry.addEventListener("click", async function () {
+        if (retry.disabled) return;
+        manualReadRetries += 1;
+        retry.disabled = true;
+        try {
+          if (retryRead) await retryRead();
+          else if (canvasChat && composer.args.case_id) await syncCanvasControls(composer.args.case_id);
+          else throw new Error("saved_case_reader_unavailable");
+          if (notice.dataset.canvasSyncError === "true") {
+            notice.textContent = "";
+            delete notice.dataset.canvasSyncError;
+          }
+        } catch (nextError) {
+          if (!nextError || nextError.code !== "stale_canvas_controls") {
+            offerReadRetry(nextError, retryRead, retryMessage);
+          }
+        }
+      });
+      notice.append(retry);
+      notice.setAttribute("role", "alert");
+    }
+    function setCanvasWaiting(state) {
+      if (!waiting) return;
+      var visible = state === "sending" || state === "processing";
+      waiting.hidden = !visible;
+      if (!visible) return;
+      var label = waiting.querySelector("[data-canvas-chat-waiting-label]");
+      if (label) label.textContent = document.documentElement.lang === "ru"
+        ? (state === "sending" ? "Отправляем…" : "Выполняется…")
+        : (state === "sending" ? "Sending…" : "Processing…");
+    }
     var historyToggle = workspace.querySelector("[data-chat-history-toggle]");
     var historyHiddenKey = "beeui-chat-history:" + window.location.pathname + ":" + workspace.id;
     function setHistoryHidden(hidden) {
@@ -1651,7 +1711,8 @@
         bar.value = progress.completed;
       }
       if (result) {
-        card.href = messageUrl(execution.href).href;
+        var resultUrl = messageUrl(execution.href);
+        card.setAttribute("href", resultUrl.pathname + resultUrl.search + resultUrl.hash);
       } else if (execution.inspector_href != null) {
         var url = messageUrl(execution.inspector_href);
         card.dataset.chatInspect = url.pathname + url.search + url.hash;
@@ -1715,10 +1776,11 @@
         if (deferredRefresh) { var pending = deferredRefresh; deferredRefresh = null; pending(); }
       }, { once: true });
       control.show(card);
-      function unavailable() {
+      function unavailable(reason) {
         var notice = document.createElement("p"), link = document.createElement("a");
         notice.className = "alert alert-warning m-3 mb-2";
         notice.setAttribute("role", "alert");
+        notice.dataset.resultError = reason || "invalid_url";
         notice.textContent = labels.result_failed || labels.failed || "Result unavailable.";
         if (!detailUrl) { body.replaceChildren(notice); return; }
         link.className = "btn btn-outline-secondary ms-3 mb-3";
@@ -1729,8 +1791,8 @@
       function boundedMarkup(response) {
         var maximum = 1048576;
         var declared = Number(response.headers.get("content-length"));
-        if (Number.isFinite(declared) && declared > maximum) throw new Error("Result too large");
-        if (!response.body) throw new Error("Result unavailable");
+        if (Number.isFinite(declared) && declared > maximum) throw new Error("response_too_large");
+        if (!response.body) throw new Error("response_body_missing");
         var reader = response.body.getReader(), chunks = [], size = 0;
         return (async function () {
           try {
@@ -1738,7 +1800,7 @@
               var chunk = await reader.read();
               if (chunk.done) break;
               size += chunk.value.byteLength;
-              if (size > maximum) throw new Error("Result too large");
+              if (size > maximum) throw new Error("response_too_large");
               chunks.push(chunk.value);
             }
           } finally { await reader.cancel(); }
@@ -1751,15 +1813,18 @@
       fetch(detailUrl, {
         credentials: "same-origin", cache: "no-store", redirect: "error", signal: request.signal
       }).then(function (response) {
-        if (!response.ok) throw new Error("Result unavailable");
+        if (!response.ok) throw new Error("http_" + response.status);
+        if (!(response.headers.get("content-type") || "").toLowerCase().startsWith("text/html")) throw new Error("invalid_content_type");
         return boundedMarkup(response);
       }).then(function (markup) {
         var parsed = new DOMParser().parseFromString(markup, "text/html");
         var detail = parsed.querySelector(".beeui-detail-sections") || parsed.querySelector(".page-body");
-        if (!detail) throw new Error("Result unavailable");
+        if (!detail) throw new Error("detail_missing");
         body.replaceChildren(detail.cloneNode(true));
-      }).catch(function () {
-        if (modal.isConnected) unavailable();
+      }).catch(function (error) {
+        var reason = error.name === "AbortError" ? "request_aborted" : error.message;
+        if (!/^(?:http_[1-5][0-9]{2}|response_too_large|response_body_missing|invalid_content_type|detail_missing|request_aborted)$/.test(reason)) reason = "request_failed";
+        if (modal.isConnected) unavailable(reason);
       }).finally(function () {
         clearTimeout(deadline);
       });
@@ -1777,18 +1842,25 @@
       var trigger = card && card.matches("[data-chat-inspect]:enabled, .beeui-result-card") && card;
       (trigger || root.querySelector(".beeui-chat-messages")).focus();
     }
-    function refreshWorkspace(url, historyMode, focusId, replaceCanvas) {
+    function refreshWorkspace(url, historyMode, focusId, replaceCanvas, preservedViewport) {
+      var oldScroll = workspace.querySelector(".beeui-chat-messages");
+      var oldViewport = preservedViewport || captureChatViewport(oldScroll);
+      var targetUrl = new URL(url && url.href || url, window.location.href);
+      var targetIsLatestPage = !targetUrl.searchParams.has("message_page");
       function canReplace() {
         if (!closeContextModal && !resultOpen && !inspection.active()) return true;
         deferredRefresh = function () { refreshWorkspace(url, historyMode, focusId, replaceCanvas); };
-        submit.disabled = composer.disabled;
+        setSubmitDisabled(false);
         return false;
       }
       if (!canReplace()) return;
-      var values = {};
-      composer.fields.forEach(function (field) { if (field.type !== "secret") values[field.name] = form.elements.namedItem(field.name).value; });
-      submit.disabled = true;
+      setSubmitDisabled(true);
       replacePageTabs((replaceCanvas && workspace.closest("[data-canvas-workspace]")) || workspace.closest("[data-beeui-page-tabs-surface]") || workspace, url, historyMode, function (replacement) {
+        var values = {};
+        if (form.isConnected) composer.fields.forEach(function (field) {
+          var input = form.elements.namedItem(field.name);
+          if (field.type !== "secret" && input) values[field.name] = input.value;
+        });
         var next = replacement.matches("[data-beeui-chat]") ? replacement : replacement.querySelector("#" + workspace.id + "[data-beeui-chat]");
         var nextComposer = next && JSON.parse(next.getAttribute("data-composer"));
         if (nextComposer) nextComposer.fields.forEach(function (field) {
@@ -1805,11 +1877,58 @@
             }
           }
         });
+        var nextScroll = next && next.querySelector(".beeui-chat-messages");
+        var oldRoot = workspace.querySelector("[data-chat-messages]");
+        var nextRoot = next && next.querySelector("[data-chat-messages]");
+        var receivedNewMessage = false;
+        if (next && nextComposer && nextComposer.args && nextRoot && oldRoot && historyMode !== "push" &&
+            nextComposer.args.case_id === composer.args.case_id) {
+          var oldMessageIds = new Set(Array.from(oldRoot.querySelectorAll(":scope > [data-message-id]"), function (node) {
+            return node.dataset.messageId;
+          }));
+          receivedNewMessage = Array.from(nextRoot.querySelectorAll(":scope > [data-message-id]")).some(function (node) {
+            return !oldMessageIds.has(node.dataset.messageId);
+          });
+          var refreshedMessages = Array.from(nextRoot.querySelectorAll(":scope > [data-message-id]"));
+          if (targetIsLatestPage) {
+            refreshedMessages.forEach(function (node) {
+              if (!oldMessageIds.has(node.dataset.messageId)) unreadMessageIds.add(node.dataset.messageId);
+            });
+          }
+          nextRoot.replaceChildren.apply(nextRoot, mergeMessageNodes(
+            oldRoot,
+            targetIsLatestPage
+              ? refreshedMessages
+              : refreshedMessages.filter(function (node) { return oldMessageIds.has(node.dataset.messageId); })
+          ));
+        }
         if (next && focusId) focusExecution(next, focusId);
+        if (nextScroll) {
+          if (historyMode === "push") nextScroll.scrollTop = 0;
+          else {
+            var restoreViewport = function () {
+              if (!nextScroll.isConnected) return;
+              if (targetIsLatestPage && oldViewport.nearEnd) nextScroll.scrollTop = nextScroll.scrollHeight;
+              else restoreChatViewport(nextScroll, oldViewport, next, true);
+            };
+            requestAnimationFrame(function () {
+              requestAnimationFrame(restoreViewport);
+            });
+            setTimeout(restoreViewport, 120);
+          }
+          var newMessages = next.querySelector("[data-chat-new-messages]");
+          if (newMessages) {
+            var wasUnread = !workspace.querySelector("[data-chat-new-messages]")?.hidden;
+            var hasNewMessages = targetIsLatestPage && receivedNewMessage;
+            newMessages.hidden = historyMode === "push" || (targetIsLatestPage && oldViewport.nearEnd) ||
+              (!hasNewMessages && !wasUnread);
+          }
+        }
       }, canReplace);
     }
     function renderCanvasComposer(next) {
       if (!next || !next.args || !Array.isArray(next.chips) ||
+          !Array.isArray(next.hints) || next.hints.length > 3 ||
           (next.menu && (!Array.isArray(next.menu.items) || next.menu.items.length > 6)) || next.chips.length > 32 ||
           typeof next.args.case_id !== "string" || typeof next.args.revision !== "string" ||
           typeof next.args.nonce !== "string") throw new Error("Invalid canvas controls");
@@ -1848,6 +1967,33 @@
       if (!menuRoot && next.menu) throw new Error("Canvas menu unavailable");
       workspace.querySelector("[data-chat-chips]").replaceChildren(chips);
       if (menuRoot) { menuRoot.replaceChildren(entries); menuRoot.closest(".dropdown").hidden = !next.menu; }
+      var hint = workspace.querySelector("[data-chat-composer-hint]");
+      if (hint) {
+        hint.textContent = typeof next.hint === "string" ? next.hint : "";
+        hint.hidden = !hint.textContent;
+      }
+      var hintRoot = workspace.querySelector("[data-canvas-chat-hints]");
+      if (!hintRoot) throw new Error("Canvas hints unavailable");
+      var hintButtons = document.createDocumentFragment();
+      next.hints.forEach(function (item) {
+        if (!item || typeof item.label !== "string" || !item.label.trim() || item.label.length > 80) throw new Error("Invalid canvas hint");
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-sm btn-outline-secondary";
+        button.textContent = item.label;
+        if (item.kind === "chat" && typeof item.message === "string" && item.message.length <= 256) {
+          button.dataset.canvasChatHint = item.message;
+        } else if (item.kind === "panel" && ["overview", "network", "results", "terminal"].includes(item.panel)) {
+          button.dataset.workspaceTool = item.panel;
+          button.dataset.workspaceOpen = "";
+        } else {
+          throw new Error("Invalid canvas hint action");
+        }
+        hintButtons.append(button);
+      });
+      if (typeof next.hint_state !== "string" || !["empty", "discovery", "login_required", "login_refused", "authenticated", "partial", "finding_available"].includes(next.hint_state)) throw new Error("Invalid canvas hint state");
+      hintRoot.dataset.hintState = next.hint_state;
+      hintRoot.replaceChildren(hintButtons);
       composer = next;
       workspace.setAttribute("data-composer", JSON.stringify(next));
       var canvasWorkspace = workspace.closest("[data-canvas-workspace]");
@@ -1858,7 +2004,7 @@
           canvasWorkspace.dispatchEvent(new CustomEvent("beeuiworkspacecasechange"));
         }
       }
-      submit.disabled = composer.disabled;
+      setSubmitDisabled(false);
     }
     function canvasControlsHref(caseId) {
       if (composer.sync_href) {
@@ -1867,7 +2013,11 @@
           if (
             synchronized.searchParams.get("run_id") === caseId &&
             synchronized.searchParams.get("canvas") === "controls"
-          ) return synchronized.pathname + synchronized.search;
+          ) {
+            var currentPage = new URL(window.location.href).searchParams.get("message_page");
+            if (currentPage !== null) synchronized.searchParams.set("message_page", currentPage);
+            return synchronized.pathname + synchronized.search;
+          }
         } catch (_) {}
       }
       var canvasWorkspace = workspace.closest("[data-canvas-workspace]");
@@ -1875,34 +2025,166 @@
       url.searchParams.set("run_id", caseId);
       url.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
       url.searchParams.set("canvas", "controls");
+      var currentUrl = new URL(window.location.href);
+      var messagePage = currentUrl.searchParams.get("message_page");
+      if (messagePage !== null) url.searchParams.set("message_page", messagePage);
       return url.pathname + url.search;
     }
+    async function syncTerminalGraph(caseId, revision, pageContext) {
+      var graphSection = canvasChat && canvasChat.closest("[data-canvas-workspace]") &&
+        canvasChat.closest("[data-canvas-workspace]").querySelector("[data-graph-workspace]");
+      var graphUrl = messageUrl(canvasControlsHref(caseId));
+      graphUrl.searchParams.set("canvas", "graph");
+      var delays = [100, 250, 500, 1000, 1500];
+      var failure = "terminal_graph_unavailable";
+      for (var attempt = 0; attempt < delays.length; attempt += 1) {
+        try {
+          var response = await fetch(graphUrl.pathname + graphUrl.search, {
+            credentials: "same-origin", cache: "no-store", redirect: "error"
+          });
+          var envelope = await boundedJson(response);
+          var data = envelope && envelope.data;
+          var graph = data && data.presentation && data.presentation.canvas_graph;
+          if (!response.ok || envelope.ok !== true || !graph) {
+            var readError = new Error("Terminal Graph projection unavailable");
+            readError.status = response.status;
+            readError.code = envelope && envelope.error && envelope.error.code;
+            throw readError;
+          }
+          if (!isCurrentPageContext(pageContext)) return false;
+          if (String(data.revision) !== String(revision)) {
+            failure = "terminal_graph_revision_changed";
+            throw new Error("Terminal Graph revision changed");
+          }
+          if (!graphSection || typeof graphSection.beeuiUpdateGraph !== "function") {
+            failure = "terminal_graph_renderer_unavailable";
+            throw new Error("Terminal Graph renderer unavailable");
+          }
+          graphSection.beeuiUpdateGraph(graph);
+          if (graphSection.beeuiGraphFingerprint !== JSON.stringify(graph)) {
+            failure = "terminal_graph_dom_mismatch";
+            throw new Error("Terminal Graph DOM did not reconcile");
+          }
+          var graphStatus = graphSection.querySelector("[data-graph-runtime-status]");
+          if (graphStatus) {
+            graphStatus.hidden = true;
+            delete graphStatus.dataset.graphFailure;
+            graphStatus.textContent = "";
+          }
+          return true;
+        } catch (error) {
+          if (!isCurrentPageContext(pageContext)) return false;
+          if (attempt < delays.length - 1) {
+            await new Promise(function (resolve) { setTimeout(resolve, delays[attempt]); });
+          }
+        }
+      }
+      var graphStatus = graphSection && graphSection.querySelector("[data-graph-runtime-status]");
+      if (graphStatus) {
+        graphStatus.hidden = false;
+        graphStatus.dataset.graphFailure = failure;
+        graphStatus.textContent = document.documentElement.lang === "ru"
+          ? "Финальный граф не удалось синхронизировать. Повторите чтение сохранённого кейса."
+          : "The final graph could not be synchronized. Retry reading the saved Case.";
+      }
+      notice.textContent = document.documentElement.lang === "ru"
+        ? "Кейс завершён, но граф не синхронизирован. Доступно только повторное чтение."
+        : "The Case is complete, but the graph is not synchronized. Only a read retry is available.";
+      notice.dataset.canvasSyncError = "true";
+      return false;
+    }
+    function capturePageContext(caseId) {
+      var url = new URL(window.location.href);
+      return {
+        revision: pageTabState.version,
+        caseId: caseId,
+        messagePage: url.searchParams.get("message_page")
+      };
+    }
+    function isCurrentPageContext(context) {
+      if (!context || disposed || !workspace.isConnected ||
+          pageTabState.version !== context.revision || composer.args.case_id !== context.caseId) return false;
+      var url = new URL(window.location.href);
+      return url.searchParams.get("run_id") === context.caseId &&
+        url.searchParams.get("message_page") === context.messagePage;
+    }
     async function syncCanvasControls(caseId) {
+      var pageContext = capturePageContext(caseId);
       var projectionUrl = messageUrl(canvasControlsHref(caseId));
       var start = performance.now();
       var response;
+      var envelope;
+      var delays = [100, 250, 500, 1000, 1500];
       for (var attempt = 0; attempt < 5; attempt += 1) {
-        response = await fetch(projectionUrl, { credentials: "same-origin", cache: "no-store", redirect: "error" });
-        if (response.status !== 409 || attempt === 4) break;
-        await new Promise(function (resolve) { setTimeout(resolve, 100); });
+        try {
+          response = await fetch(projectionUrl, { credentials: "same-origin", cache: "no-store", redirect: "error" });
+          envelope = await boundedJson(response);
+          if (response.ok && envelope.ok === true && envelope.data && envelope.data.presentation) break;
+          var readFailure = new Error("Canvas controls unavailable");
+          readFailure.status = response.status;
+          readFailure.code = envelope && envelope.error && envelope.error.code;
+          throw readFailure;
+        } catch (readError) {
+          if (!isCurrentPageContext(pageContext)) {
+            var stale = new Error("Stale canvas controls");
+            stale.code = "stale_canvas_controls";
+            throw stale;
+          }
+          var transient = !readError.status || readError.status === 409 || readError.status >= 500;
+          if (!transient || attempt === 4) {
+            var exhausted = new Error("Saved Case read unavailable");
+            exhausted.status = readError.status;
+            exhausted.code = readError.status === 409
+              ? "case_updating"
+              : "canvas_read_unavailable";
+            throw exhausted;
+          }
+          await new Promise(function (resolve) { setTimeout(resolve, delays[attempt]); });
+        }
       }
-      var envelope = await boundedJson(response);
       var received = performance.now();
-      if (disposed || !workspace.isConnected) throw new Error("Canvas controls unavailable");
-      if (!response.ok || envelope.ok !== true || !envelope.data || !envelope.data.presentation) throw new Error("Canvas controls unavailable");
+      if (!isCurrentPageContext(pageContext)) {
+        var staleResponse = new Error("Stale canvas controls");
+        staleResponse.code = "stale_canvas_controls";
+        throw staleResponse;
+      }
       var next = envelope.data.presentation.canvas_composer;
-      if (!next || next.args.case_id !== caseId || next.args.revision !== String(envelope.data.revision)) throw new Error("Stale canvas controls");
+      if (!next || next.args.case_id !== caseId || next.args.revision !== String(envelope.data.revision)) {
+        var staleProjection = new Error("Stale canvas controls");
+        staleProjection.code = "stale_canvas_controls";
+        throw staleProjection;
+      }
       renderCanvasComposer(next);
+      if (Array.isArray(envelope.data.presentation.messages)) {
+        renderContext(envelope.data.presentation.context);
+        renderMessages(
+          envelope.data.presentation.messages,
+          true,
+          envelope.data.presentation.message_count
+        );
+        renderMessagePagination(envelope.data.presentation.message_pagination);
+        workspace.querySelector("[data-chat-state]").textContent = envelope.data.presentation.state;
+        setCanvasWaiting(envelope.data.presentation.complete ? "" : "processing");
+      }
       var canvasRoot = workspace.closest("[data-canvas-workspace]");
       var caseTitle = canvasRoot && canvasRoot.querySelector("[data-workspace-case-title]");
       if (caseTitle && typeof envelope.data.display_title === "string" && envelope.data.display_title.length <= 160 && caseTitle.textContent.trim() !== envelope.data.display_title) {
         if (canvasRoot.beeuiRefreshCaseHeader) canvasRoot.beeuiRefreshCaseHeader();
       }
       setPolling(envelope.data.presentation.canvas_refresh);
+      var terminalGraphSynced = true;
+      if (envelope.data.presentation.complete === true) {
+        terminalGraphSynced = await syncTerminalGraph(caseId, envelope.data.revision, pageContext);
+      }
+      if (notice.dataset.canvasSyncError === "true" && terminalGraphSynced) {
+        notice.textContent = "";
+        delete notice.dataset.canvasSyncError;
+      }
       if (performance.measure) {
         performance.measure("beeui.canvas.projection", { start: start, end: received });
         performance.measure("beeui.canvas.dom", { start: received, end: performance.now() });
       }
+      return envelope;
     }
     function setPolling(next) {
       pollGeneration += 1;
@@ -1916,9 +2198,153 @@
       failures = 0;
       terminal = !refresh;
       if (refresh && !disposed) poll(pollGeneration);
+      else setCanvasWaiting("");
     }
-    function actionResult(action, response, preserveDraft) {
+    function actionResult(action, response, preserveDraft, trigger) {
       if (response.ok !== true) throw new Error("Action refused");
+      if (action.result_field) {
+        var resultValue = response.data && response.data[action.result_field];
+        if (typeof action.result_field !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(action.result_field) || typeof resultValue !== "string" || !resultValue || resultValue.length > 4096) throw new Error("Invalid one-time result");
+        var resultTrigger = null;
+        var resultCard = null;
+        var canvasRoot = workspace.closest("[data-canvas-workspace]");
+        if (canvasRoot && canvasRoot.dataset.workspaceCaseId !== action.args.case_id) throw new Error("Case changed");
+        var messagesRoot = workspace.querySelector("[data-chat-messages]");
+        if (action.action_id === "beescan_idor_result_reveal" && messagesRoot && messagesRoot.isConnected) {
+          if (typeof action.result_message_id === "string" && action.result_message_id) {
+            resultCard = Array.from(messagesRoot.querySelectorAll(":scope > [data-message-id]")).find(function (node) {
+              return node.dataset.messageId === action.result_message_id;
+            }) || null;
+          }
+          if (!resultCard && trigger && trigger.isConnected && workspace.contains(trigger) && messagesRoot.contains(trigger)) {
+            resultTrigger = trigger;
+            resultCard = trigger.closest("[data-message-id]");
+          }
+          if (!resultCard) {
+            resultTrigger = Array.from(messagesRoot.querySelectorAll("[data-chat-message-action]")).find(function (button) {
+            try {
+              var candidate = JSON.parse(button.getAttribute("data-chat-action"));
+              return candidate.action_id === action.action_id && candidate.args.run_id === action.args.run_id &&
+                candidate.args.finding_id === action.args.finding_id && candidate.args.case_id === action.args.case_id;
+            } catch (_) { return false; }
+          });
+            resultCard = resultTrigger && resultTrigger.closest("[data-message-id]");
+          }
+          if (resultCard && !resultTrigger) {
+            resultTrigger = Array.from(resultCard.querySelectorAll("[data-chat-message-action]")).find(function (button) {
+              try {
+                var candidate = JSON.parse(button.getAttribute("data-chat-action"));
+                return candidate.action_id === action.action_id && candidate.args.run_id === action.args.run_id &&
+                  candidate.args.finding_id === action.args.finding_id && candidate.args.case_id === action.args.case_id;
+              } catch (_) { return false; }
+            }) || null;
+          }
+        } else if (trigger && trigger.isConnected && workspace.contains(trigger)) {
+          resultTrigger = trigger;
+          resultCard = trigger.closest("[data-message-id]");
+        }
+        if (!resultCard) throw new Error("One-time result card unavailable");
+        var previousResult = resultCard.querySelector("[data-one-time-result]");
+        if (previousResult) {
+          var previousOutput = previousResult.querySelector("output");
+          if (previousOutput) previousOutput.textContent = "";
+          previousResult.remove();
+        }
+        var resultBlock = document.createElement("section");
+        resultBlock.className = "beeui-one-time-result p-3 mt-2 border rounded";
+        resultBlock.dataset.oneTimeResult = "";
+        var isIdorReveal = action.action_id === "beescan_idor_result_reveal";
+        var isRussian = document.documentElement.lang.toLowerCase().indexOf("ru") === 0;
+        resultBlock.setAttribute("aria-label", isIdorReveal
+          ? (isRussian ? "Результат исследования" : "Investigation result")
+          : action.result_label || action.label || "One-time result");
+        var resultHeading = document.createElement("h2");
+        resultHeading.className = "h4";
+        resultHeading.textContent = isIdorReveal
+          ? (isRussian ? "Результат исследования" : "Investigation result")
+          : action.result_label || action.label || "One-time result";
+        if (isIdorReveal) {
+          var findingLine = document.createElement("p");
+          findingLine.textContent = isRussian ? "Находка: IDOR — CANDIDATE." : "Finding: IDOR — CANDIDATE.";
+          var userLine = document.createElement("p");
+          userLine.textContent = (isRussian ? "Пользователь: " : "User: ") +
+            (typeof action.result_principal === "string" ? action.result_principal : "—") + ".";
+          var keyLabel = document.createElement("p");
+          keyLabel.textContent = isRussian ? "API key:" : "API key:";
+          resultBlock.append(resultHeading, findingLine, userLine, keyLabel);
+        }
+        var resultOutput = document.createElement("output");
+        resultOutput.className = "d-block user-select-all text-break mb-3";
+        resultOutput.tabIndex = 0;
+        resultOutput.textContent = resultValue;
+        var answerLabel = null;
+        var answerOutput = null;
+        if (isIdorReveal) {
+          answerLabel = document.createElement("p");
+          answerLabel.textContent = isRussian ? "Ответ для Submit solution:" : "Answer for Submit solution:";
+          answerOutput = document.createElement("output");
+          answerOutput.className = "d-block user-select-all text-break mb-3";
+          answerOutput.tabIndex = 0;
+          answerOutput.textContent = resultValue;
+        }
+        var resultInstruction = document.createElement("p");
+        resultInstruction.className = "small text-secondary";
+        resultInstruction.textContent = isRussian
+          ? (isIdorReveal
+            ? "Статус лаборатории: не подтверждена. Значение не сохраняется и будет показано только один раз."
+            : "Скопируйте значение сейчас. Оно не сохраняется и будет показано только один раз.")
+          : (isIdorReveal
+            ? "Lab status: not confirmed. The value is not saved and is shown only once."
+            : "Copy the value now. It is not saved and is shown only once.");
+        var resultCopy = document.createElement("button");
+        resultCopy.type = "button";
+        resultCopy.className = "btn btn-outline-secondary me-2";
+        resultCopy.textContent = isIdorReveal
+          ? (isRussian ? "Копировать ответ" : "Copy answer")
+          : (isRussian ? "Копировать" : "Copy");
+        resultCopy.addEventListener("click", async function () {
+          try {
+            if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") throw new Error("clipboard_unavailable");
+            await navigator.clipboard.writeText(resultValue);
+            resultCopy.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0 ? "Скопировано" : "Copied";
+          } catch (_) {
+            resultInstruction.textContent = isRussian
+              ? "Автокопирование недоступно. Выделите ответ и скопируйте его сейчас."
+              : "Copy is unavailable. Select the value and copy it now.";
+            var selection = window.getSelection();
+            var range = document.createRange();
+            range.selectNodeContents(answerOutput || resultOutput);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+        });
+        var resultClose = document.createElement("button");
+        resultClose.type = "button";
+        resultClose.className = "btn btn-primary";
+        resultClose.textContent = isRussian ? "Закрыть" : "Close";
+        resultClose.addEventListener("click", function () {
+          resultOutput.textContent = "";
+          if (answerOutput) answerOutput.textContent = "";
+          resultBlock.remove();
+        });
+        resultBlock.append(resultInstruction, resultOutput);
+        if (answerLabel && answerOutput) resultBlock.append(answerLabel, answerOutput);
+        resultBlock.append(resultCopy, resultClose);
+        resultCard.appendChild(resultBlock);
+        resultOutput.focus({ preventScroll: true });
+        if (isIdorReveal) {
+          var chatScroll = workspace.querySelector(".beeui-chat-messages");
+          if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
+          resultBlock.scrollIntoView({ block: "nearest" });
+        }
+        if (resultTrigger && resultTrigger.hasAttribute("data-chat-message-action")) {
+          resultTrigger.disabled = true;
+          resultTrigger.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+            ? "API key показан один раз · использовано"
+            : "API key displayed once · used";
+        }
+        return;
+      }
       var url = new URL(window.location.href);
       if (action.redirect) {
         url = safeUrl(action.redirect);
@@ -1930,23 +2356,133 @@
         url.searchParams.set(action.navigate.param, value);
       }
       var caseId = response.data && response.data.case_id;
-      if (canvasChat && action.navigate && caseId) {
-        var changedCase = action.args[action.navigate.result_key] !== caseId;
-        syncingControls = true; submit.disabled = true;
+      var sameControlledCase = canvasChat && action.args &&
+        typeof action.args.case_id === "string" &&
+        (!caseId || action.args.case_id === caseId);
+      if (sameControlledCase && !caseId) caseId = action.args.case_id;
+      if (canvasChat && caseId && (action.navigate || sameControlledCase)) {
+        var changedCase = action.navigate &&
+          action.args[action.navigate.result_key] !== caseId;
+        syncingControls = true; setSubmitDisabled(true);
         return syncCanvasControls(caseId).then(function () {
+          if (action.action_id === "beescan_access" &&
+              response.data && response.data.continued === true) {
+            var settleAccessContinuation = function (attempt) {
+              if (disposed || !workspace.isConnected || composer.args.case_id !== caseId) {
+                syncingControls = false;
+                return;
+              }
+              setTimeout(function () {
+                syncCanvasControls(caseId).then(function (envelope) {
+                  var projection = envelope.data.presentation;
+                  var hasSession = projection.canvas_composer.chips.some(function (chip) {
+                    return chip.id === "cookie" || chip.id === "bearer";
+                  });
+                  if (hasSession) {
+                    syncingControls = false;
+                    setSubmitDisabled(false);
+                  } else if (projection.canvas_refresh) {
+                    syncingControls = false;
+                    setSubmitDisabled(false);
+                  } else if (attempt < 19) {
+                    settleAccessContinuation(attempt + 1);
+                  } else {
+                    var unavailable = new Error("Login continuation was not published");
+                    unavailable.code = "case_read_unavailable";
+                    offerReadRetry(unavailable, function () { return syncCanvasControls(caseId); });
+                    syncingControls = false;
+                    setSubmitDisabled(false);
+                  }
+                }).catch(function () {
+                  if (attempt < 19) settleAccessContinuation(attempt + 1);
+                  else {
+                    var unavailable = new Error("Login continuation was not published");
+                    unavailable.code = "case_read_unavailable";
+                    offerReadRetry(unavailable, function () { return syncCanvasControls(caseId); });
+                    syncingControls = false;
+                    setSubmitDisabled(false);
+                  }
+                });
+              }, 500);
+            };
+            settleAccessContinuation(0);
+            return;
+          }
           if (changedCase) refreshWorkspace(url, "push");
-          else window.history.pushState({}, "", url.href);
           syncingControls = false;
-        }).catch(function () {
-          notice.textContent = labels.failed;
+        }).catch(function (error) {
+          if (!error || error.code !== "stale_canvas_controls") {
+            offerReadRetry(error, function () { return syncCanvasControls(caseId); });
+          }
           syncingControls = false;
         });
       }
       if (preserveDraft) refreshWorkspace(url, "replace");
       else window.location.assign(url.href);
     }
-    function contextAction(action, kind, trigger) {
+    function contextAction(action, kind, trigger, controlsCurrent) {
       if (!action || action.disabled || disposed || closeContextModal || syncingControls) return;
+      function matchingControl(candidate, original) {
+        if (!candidate || candidate.action_id !== original.action_id || !candidate.args || !original.args) return false;
+        if (original.action_id === "beescan_access") {
+          var originalContinues = original.args.continue === true || original.args.continue === "true";
+          var candidateContinues = candidate.args.continue === true || candidate.args.continue === "true";
+          return candidate.args.case_id === original.args.case_id &&
+            originalContinues === candidateContinues &&
+            (!originalContinues || candidate.args.source_run_id === original.args.source_run_id) &&
+            JSON.stringify((candidate.fields || []).map(function (field) { return field.name; })) ===
+            JSON.stringify((original.fields || []).map(function (field) { return field.name; }));
+        }
+        return Object.keys(original.args).filter(function (key) { return key !== "nonce" && key !== "revision"; }).every(function (key) {
+          return candidate.args[key] === original.args[key];
+        }) && JSON.stringify((candidate.fields || []).map(function (field) { return field.name; })) ===
+          JSON.stringify((original.fields || []).map(function (field) { return field.name; }));
+      }
+      function currentControl(original) {
+        var controls = (composer.menu ? composer.menu.items : []).map(function (item) { return item.action; });
+        composer.chips.forEach(function (chip) { controls.push(chip.edit, chip.remove); });
+        return controls.find(function (item) { return matchingControl(item, original); });
+      }
+      function unavailableAccessMessage(original) {
+        if (original.args.continue === true || original.args.continue === "true") {
+          return document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+            ? "Автоматическое продолжение сейчас недоступно. Доступ не отправлен. Проверьте актуальное разрешение или начните новый разрешённый Discovery."
+            : "Automatic continuation is unavailable now. Access was not submitted. Check the current authorization or start a new authorized Discovery.";
+        }
+        return document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+          ? "Действие доступа изменилось. Данные не отправлены. Проверьте текущие controls и подтвердите актуальное действие."
+          : "The Test Access action changed. No data was submitted. Review the current controls and confirm the current action.";
+      }
+      var accessCaseId = canvasChat && action.action_id === "beescan_access" && action.args && action.args.case_id;
+      var controlled = accessCaseId || canvasChat && action.args && action.args.case_id && !!currentControl(action);
+      if (accessCaseId && controlsCurrent !== true) {
+        var accessCanvas = workspace.closest("[data-canvas-workspace]");
+        if (!accessCanvas || accessCanvas.dataset.workspaceCaseId !== accessCaseId) {
+          notice.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+            ? "Кейс изменился. Действие доступа не отправлено."
+            : "The Case changed. The access action was not submitted.";
+          return;
+        }
+        syncingControls = true;
+        setSubmitDisabled(true);
+        syncCanvasControls(accessCaseId).then(function () {
+          var freshAccess = currentControl(action);
+          syncingControls = false;
+          setSubmitDisabled(false);
+          if (!freshAccess || freshAccess.disabled) {
+            notice.textContent = unavailableAccessMessage(action);
+            return;
+          }
+          contextAction(freshAccess, kind, trigger, true);
+        }).catch(function () {
+          syncingControls = false;
+          setSubmitDisabled(false);
+          notice.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+            ? "Не удалось проверить текущее разрешённое действие. Данные не отправлены."
+            : "The current authorized action could not be checked. No data was submitted.";
+        });
+        return;
+      }
       var container = workspace.querySelector("[data-chat-forms]");
       container.replaceChildren();
       if (kind === "file") {
@@ -1967,7 +2503,7 @@
             var csrfResponse = await fetch(csrfPath(), { credentials: "same-origin", redirect: "error", signal: controller.signal });
             var csrf = await boundedJson(csrfResponse);
             var response = await fetch(actionApiPath("upload"), { method: "POST", credentials: "same-origin", redirect: "error", signal: controller.signal, headers: { "X-CSRF-Token": (csrf.data || {}).csrf_token || "" }, body: data });
-            actionResult(action, await boundedJson(response), true);
+          actionResult(action, await boundedJson(response), true, trigger);
           } catch (_) { notice.textContent = labels.failed; }
           finally { picker.value = ""; picker.disabled = false; }
         });
@@ -2042,22 +2578,215 @@
       footer.append(cancel, save);
       modal.addEventListener("shown.bs.modal", function () { if (contextForm.elements.length) contextForm.elements[0].focus(); }, { once: true });
       modalControl.show(trigger);
-      contextForm.addEventListener("submit", function (event) {
+      contextForm.addEventListener("submit", async function (event) {
         event.preventDefault();
         if (!contextForm.reportValidity() || save.disabled) return;
-        var payload = Object.assign({}, action.args);
-        action.fields.forEach(function (field) { payload[field.name] = contextForm.elements.namedItem(field.name).value; });
         save.disabled = true;
-        requestBoundedAction("execute", { action_id: action.action_id, payload: payload }, document.documentElement.lang).then(function (response) {
+        var payload = {};
+        var submitted = false;
+        var postStarted = false;
+        var actionResponse = null;
+        var confirmedSuccess = false;
+        var confirmedConflict = false;
+        var accessActionChanged = false;
+        var reconciliationError = null;
+        try {
+          if (controlled) {
+            var caseId = action.args.case_id;
+            var canvasRoot = workspace.closest("[data-canvas-workspace]");
+            if (!canvasRoot || canvasRoot.dataset.workspaceCaseId !== caseId) throw new Error("Case changed");
+            await syncCanvasControls(caseId);
+            if (composer.args.case_id !== caseId) throw new Error("Case changed");
+            var fresh = currentControl(action);
+            if (!fresh || fresh.disabled) {
+              var changed = new Error("Test Access action changed");
+              changed.code = "access_action_changed";
+              throw changed;
+            }
+            action = fresh;
+          }
+          payload = Object.assign({}, action.args);
+          action.fields.forEach(function (field) { payload[field.name] = contextForm.elements.namedItem(field.name).value; });
+          submitted = true;
+          var response = await requestBoundedAction("execute", { action_id: action.action_id, payload: payload }, document.documentElement.lang, function () { postStarted = true; });
           if (disposed) return;
-          if (response.ok !== true) throw new Error("Action refused");
+          if (response.ok !== true) {
+            var refused = new Error((response.error || {}).message || "Action refused");
+            refused.code = (response.error || {}).code;
+            throw refused;
+          }
+          actionResponse = response;
+          confirmedSuccess = true;
           saved = true;
           modalControl.hide();
-          actionResult(action, response, true);
-        }).catch(function (error) { actionError.textContent = actionFailure(error); }).finally(function () {
-          action.fields.forEach(function (field) { if (field.type === "secret") { contextForm.elements.namedItem(field.name).value = ""; delete payload[field.name]; } });
-          save.disabled = false;
-        });
+          if (action.action_id === "beescan_idor_result_reveal" && canvasChat) {
+            try { await syncCanvasControls(action.args.case_id); } catch (_) {}
+          }
+          actionResult(action, response, true, trigger);
+        } catch (error) {
+          if (controlled) {
+            try { await syncCanvasControls(action.args.case_id); } catch (readError) {
+              reconciliationError = readError;
+            }
+          }
+          if (error && error.code === "login_not_confirmed") {
+            actionError.textContent = error.message || actionFailure(error);
+            save.disabled = true;
+            deferredRefresh = function () {
+              refreshWorkspace(new URL(window.location.href), "none");
+            };
+            modalControl.hide();
+            return;
+          }
+          if (action.action_id === "beescan_idor_result_reveal" && error &&
+              ["idor_result_expired", "idor_result_unavailable"].includes(error.code)) {
+            var expired = error.code === "idor_result_expired";
+            if (!controlled && canvasChat) {
+              try { await syncCanvasControls(action.args.case_id); } catch (_) {}
+            }
+            if (trigger && trigger.hasAttribute("data-chat-message-action")) {
+              trigger.disabled = true;
+              trigger.textContent = expired
+                ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                  ? "API key не сохранён · срок выдачи истёк"
+                  : "API key not saved · reveal expired")
+                : (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                  ? "API key уже использован или не получен"
+                  : "API key already used or not obtained");
+            }
+            actionError.textContent = expired
+              ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                ? "Значение не сохранено. Для новой выдачи явно подтвердите новую проверку."
+                : "The value was not saved. Explicitly approve a new verification to request another reveal.")
+              : (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                ? "Одноразовая выдача уже использована или недоступна. Значение не хранится; для новой проверки требуется явное подтверждение."
+                : "The one-time reveal was already used or is unavailable. The value is not stored; a new check requires explicit approval.");
+            return;
+          }
+          if (action.action_id === "beescan_idor_result_reveal" && error &&
+              error.code === "idor_result_outcome_unavailable") {
+            if (trigger && trigger.hasAttribute("data-chat-message-action")) {
+              trigger.disabled = true;
+              trigger.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                ? "Одноразовая выдача потреблена · значение не возвращено"
+                : "One-time reveal consumed · value not returned";
+            }
+            actionError.textContent = error.message || actionFailure(error);
+            notice.textContent = actionError.textContent;
+            modalControl.hide();
+            return;
+          }
+          if (action.action_id === "beescan_idor_result_reveal" && error &&
+              typeof error.code === "string" && error.code.indexOf("idor_result_") === 0) {
+            actionError.textContent = error.message || actionFailure(error);
+            if (trigger && trigger.hasAttribute("data-chat-message-action")) trigger.disabled = true;
+            modalControl.hide();
+            return;
+          }
+          if (confirmedSuccess && action.action_id === "beescan_idor_result_reveal") {
+            try {
+              actionResult(action, actionResponse, true, trigger);
+            } catch (_) {
+              notice.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                ? "Выдача подтверждена, повторный запрос не отправлялся. Повторите только локальное отображение значения."
+                : "The reveal succeeded and no second request was sent. Retry displaying the value locally.";
+              var retryDisplay = document.createElement("button");
+              retryDisplay.type = "button";
+              retryDisplay.className = "btn btn-sm btn-outline-secondary ms-2";
+              retryDisplay.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                ? "Показать полученное значение"
+                : "Display received value";
+              retryDisplay.addEventListener("click", function () {
+                try {
+                  actionResult(action, actionResponse, true, trigger);
+                  notice.textContent = "";
+                } catch (_) {
+                  notice.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                    ? "Не удалось отобразить значение в карточке. Новый запрос не отправлялся."
+                    : "Could not display the value in the card. No new request was sent.";
+                }
+              });
+              notice.append(retryDisplay);
+            }
+            return;
+          }
+          if (postStarted && action.action_id === "beescan_idor_result_reveal" &&
+              (!Number.isInteger(error && error.status) ||
+                (error.status >= 500 && ![
+                  "idor_result_refused",
+                  "idor_result_expired",
+                  "idor_result_unavailable",
+                  "idor_result_outcome_unavailable"
+                ].includes(error.code)))) {
+            var revealReadError = null;
+            try { await syncCanvasControls(action.args.case_id); } catch (readError) {
+              revealReadError = readError;
+            }
+            var revealReadMessage = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+              ? "Результат одноразовой выдачи не подтверждён. Повторите только чтение; запрос выдачи не будет повторён."
+              : "The one-time reveal outcome is unconfirmed. Retry reading only; the reveal will not be requested again.";
+            actionError.textContent = revealReadMessage;
+            notice.textContent = revealReadMessage;
+            offerReadRetry(
+              revealReadError || error,
+              function () { return syncCanvasControls(action.args.case_id); },
+              revealReadMessage
+            );
+            modalControl.hide();
+            return;
+          }
+          if (action.action_id === "beescan_access" && error && error.code === "access_action_changed") {
+            actionError.textContent = unavailableAccessMessage(action);
+            accessActionChanged = true;
+            return;
+          }
+          if (postStarted && action.action_id === "beescan_access" && error && error.code === "case_conflict") {
+            var currentAccess = currentControl(action);
+            if (currentAccess && !currentAccess.disabled) {
+              action = currentAccess;
+              heading.textContent = action.label;
+              save.textContent = action.label;
+              actionError.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                ? "Кейс изменился до отправки. Данные сохранены в этой форме; проверьте обновлённое действие и подтвердите ещё раз."
+                : "The Case changed before submission. The form is still local; review the updated action and confirm again.";
+              confirmedConflict = true;
+            } else {
+              actionError.textContent = unavailableAccessMessage(action);
+              accessActionChanged = true;
+            }
+            return;
+          }
+          if (postStarted && action.action_id === "beescan_access") {
+            var unknownLoginOutcome = reconciliationError ||
+              !Number.isInteger(error && error.status) || error.status >= 500;
+            if (unknownLoginOutcome) {
+              var loginReadMessage = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                ? "Результат Login не подтверждён. Повторите только чтение; Login не будет отправлен снова."
+                : "The Login outcome is unconfirmed. Retry reading only; Login will not be sent again.";
+              notice.textContent = loginReadMessage;
+              offerReadRetry(
+                reconciliationError || error,
+                function () { return syncCanvasControls(action.args.case_id); },
+                loginReadMessage
+              );
+              actionError.textContent = loginReadMessage;
+            } else if (["revision_conflict", "case_updating"].includes(error.code)) {
+              actionError.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                ? "Login отклонён: revision Case изменилась до сохранения. Управление обновлено; проверьте его перед новым подтверждением."
+                : "Login was refused because the Case revision changed before saving. Controls were refreshed; review them before confirming another action.";
+              notice.textContent = actionError.textContent;
+            } else {
+              actionError.textContent = actionFailure(error);
+              notice.textContent = actionError.textContent;
+            }
+            modalControl.hide();
+            return;
+          }
+          actionError.textContent = actionFailure(error);
+        } finally {
+          action.fields.forEach(function (field) { if (field.type === "secret") { if (!confirmedConflict) contextForm.elements.namedItem(field.name).value = ""; delete payload[field.name]; } });
+          save.disabled = accessActionChanged || submitted && !saved && !confirmedConflict;
+        }
       });
       if (kind === "action" && !action.fields.length) contextForm.requestSubmit();
     }
@@ -2089,10 +2818,216 @@
       });
     }
     cardTooltips(workspace, false);
-    function renderMessages(messages) {
+    function captureChatViewport(scroll, root) {
+      root = root || workspace;
+      var bounds = scroll.getBoundingClientRect();
+      var anchor = null;
+      root.querySelectorAll("[data-chat-messages] [data-message-id]").forEach(function (message) {
+        if (anchor) return;
+        var rect = message.getBoundingClientRect();
+        if (rect.bottom > bounds.top + 1 && rect.top < bounds.bottom - 1) {
+          anchor = { id: message.dataset.messageId, top: rect.top };
+        }
+      });
+      return {
+        top: scroll.scrollTop,
+        nearEnd: scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80,
+        anchor: anchor
+      };
+    }
+    function isLatestMessagePage() {
+      return historyCursor === null;
+    }
+    function isLatestMessageRead(viewport) {
+      return isLatestMessagePage() && viewport.nearEnd;
+    }
+    function restoreChatViewport(scroll, viewport, root, forceAnchor) {
+      root = root || workspace;
+      if (!forceAnchor && isLatestMessageRead(viewport)) {
+        scroll.scrollTop = scroll.scrollHeight;
+        return;
+      }
+      var anchor = null;
+      if (viewport.anchor) {
+        anchor = Array.from(root.querySelectorAll("[data-chat-messages] [data-message-id]")).find(function (message) {
+          return message.dataset.messageId === viewport.anchor.id;
+        });
+      }
+      if (anchor) {
+        scroll.scrollTop += anchor.getBoundingClientRect().top - viewport.anchor.top;
+      } else {
+        scroll.scrollTop = viewport.top;
+      }
+    }
+    function mergeMessageNodes(root, incoming, prepend) {
+      var previous = Array.from(root.querySelectorAll(":scope > [data-message-id]"));
+      var incomingById = new Map(incoming.map(function (node) {
+        return [node.dataset.messageId, node];
+      }));
+      var merged = previous.map(function (node) {
+        var replacement = incomingById.get(node.dataset.messageId);
+        if (replacement) {
+          incomingById.delete(node.dataset.messageId);
+          var oneTimeResult = node.querySelector("[data-one-time-result]");
+          if (oneTimeResult) replacement.appendChild(oneTimeResult);
+        }
+        return replacement || node.cloneNode(true);
+      });
+      var additions = incoming.filter(function (node) {
+        if (!incomingById.has(node.dataset.messageId)) return false;
+        incomingById.delete(node.dataset.messageId);
+        return true;
+      });
+      if (prepend) merged = additions.concat(merged);
+      else merged = merged.concat(additions);
+      Array.from(root.querySelectorAll(":scope > [data-chat-pending]")).forEach(function (node) {
+        merged.push(node.cloneNode(true));
+      });
+      return prepend ? merged.slice(0, 100) : merged.slice(-100);
+    }
+    workspace.addEventListener("click", function (event) {
+      if (!event.target.closest("[data-chat-message-details] summary")) return;
+      var scroll = workspace.querySelector(".beeui-chat-messages");
+      var viewport = captureChatViewport(scroll);
+      requestAnimationFrame(function () { restoreChatViewport(scroll, viewport); });
+    }, true);
+    var newMessagesButton = workspace.querySelector("[data-chat-new-messages]");
+    var unreadMessageIds = new Set();
+    var unreadCaseId = composer.args.case_id;
+    if (newMessagesButton) newMessagesButton.addEventListener("click", function () {
+      var root = workspace.querySelector("[data-chat-messages]");
+      var target = root && Array.from(root.querySelectorAll(":scope > [data-message-id]")).reverse().find(function (node) {
+        return unreadMessageIds.has(node.dataset.messageId);
+      });
+      if (target) target.scrollIntoView({ block: "nearest" });
+      unreadMessageIds.clear();
+      newMessagesButton.hidden = true;
+    });
+    var historyLoading = false;
+    var historyLoadRevision = 0;
+    var historyCursor = new URL(window.location.href).searchParams.get("message_page");
+    historyCursor = historyCursor === null ? null : Number(historyCursor);
+    function loadAdjacentHistory(older, scrollToEnd) {
+      var nav = workspace.querySelector("[data-chat-history-pagination]");
+      if (!nav || historyLoading) return;
+      var expectedCursor = historyCursor;
+      var currentPage = expectedCursor === null ? Number.MAX_SAFE_INTEGER : expectedCursor;
+      var candidates = Array.from(nav.querySelectorAll("a[href]"))
+        .map(function (link) { return messageUrl(link.getAttribute("href")); })
+        .filter(function (url) {
+          var page = url.searchParams.get("message_page");
+          var pageNumber = page === null ? Number.MAX_SAFE_INTEGER : Number(page);
+          return Number.isSafeInteger(pageNumber) && (older
+            ? pageNumber < currentPage : pageNumber > currentPage);
+        })
+        .sort(function (left, right) {
+          var leftPage = left.searchParams.has("message_page")
+            ? Number(left.searchParams.get("message_page")) : Number.MAX_SAFE_INTEGER;
+          var rightPage = right.searchParams.has("message_page")
+            ? Number(right.searchParams.get("message_page")) : Number.MAX_SAFE_INTEGER;
+          return older ? rightPage - leftPage : leftPage - rightPage;
+        });
+      if (!candidates.length) return;
+      var target = candidates[0];
+      var loadRevision = ++historyLoadRevision;
+      var caseId = target.searchParams.get("run_id");
+      var pageTabRevision = pageTabState.version;
+      var canvasRoot = workspace.closest("[data-canvas-workspace]");
+      var statusHref = workspace.dataset.workspaceStatusHref ||
+        (canvasRoot && canvasRoot.dataset.workspaceStatusHref);
+      if (caseId !== composer.args.case_id || !statusHref) return;
+      var statusUrl = messageUrl(statusHref);
+      statusUrl.search = "";
+      statusUrl.searchParams.set("run_id", caseId);
+      var targetPage = target.searchParams.get("message_page");
+      if (targetPage === null) statusUrl.searchParams.delete("message_page");
+      else statusUrl.searchParams.set("message_page", targetPage);
+      statusUrl.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+      historyLoading = true;
+      return fetch(statusUrl.href, { credentials: "same-origin", cache: "no-store", redirect: "error" })
+        .then(boundedJson)
+        .then(function (envelope) {
+          var presentation = envelope && envelope.ok === true && envelope.data && envelope.data.presentation;
+          if (loadRevision !== historyLoadRevision || pageTabRevision !== pageTabState.version ||
+              historyCursor !== expectedCursor) return;
+          if (!presentation || !Array.isArray(presentation.messages) || composer.args.case_id !== caseId) throw new Error("History page unavailable");
+          renderMessages(
+            presentation.messages,
+            true,
+            presentation.message_count,
+            older === true || older === "restore",
+            scrollToEnd ? "page" : "adjacent"
+          );
+          workspace.dataset.chatHistoryLoadFailed = "false";
+          renderMessagePagination(presentation.message_pagination);
+          if (notice.dataset.canvasSyncError === "true") {
+            notice.textContent = "";
+            delete notice.dataset.canvasSyncError;
+          }
+          if (older === "restore") workspace.dataset.chatHistoryAutoRestored = "true";
+          var loadedPage = target.searchParams.get("message_page");
+          historyCursor = loadedPage === null ? null : Number(loadedPage);
+          if (scrollToEnd) {
+            var latestScroll = workspace.querySelector(".beeui-chat-messages");
+            if (latestScroll) latestScroll.scrollTop = latestScroll.scrollHeight;
+            if (newMessagesButton) newMessagesButton.hidden = true;
+            target.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+            window.history.replaceState({}, "", target.href);
+          }
+        })
+        .catch(function (error) {
+          if (loadRevision === historyLoadRevision && pageTabRevision === pageTabState.version &&
+              historyCursor === expectedCursor) {
+            workspace.dataset.chatHistoryLoadFailed = "true";
+            renderMessagePagination(JSON.parse(workspace.dataset.chatPagination || "null"));
+            if (scrollToEnd) {
+              offerReadRetry(
+                error,
+                function () { return loadAdjacentHistory(false, true); },
+                document.documentElement.lang === "ru"
+                  ? "Не удалось обновить сообщения Case. Повторите чтение."
+                  : "Could not refresh Case messages. Retry reading."
+              );
+              throw error;
+            }
+            offerReadRetry(error, function () { return syncCanvasControls(composer.args.case_id); });
+          }
+        })
+        .finally(function () { historyLoading = false; });
+    }
+    workspace.beeuiLoadAdjacentHistory = loadAdjacentHistory;
+    renderMessagePagination(JSON.parse(workspace.dataset.chatPagination || "null"));
+    var initialMessageCount = Number(workspace.dataset.chatMessageCount || 0);
+    var initialRenderedMessageCount = workspace.querySelectorAll(
+      "[data-chat-messages] > [data-message-id]"
+    ).length;
+    if (initialMessageCount > initialRenderedMessageCount && initialMessageCount <= 16) {
+      loadAdjacentHistory("restore");
+    }
+    document.addEventListener("scroll", function (event) {
+      var activeScroll = event.target;
+      var activeWorkspace = activeScroll && activeScroll.closest("[data-beeui-chat]");
+      var loadHistory = activeWorkspace && activeWorkspace.beeuiLoadAdjacentHistory;
+      if (!activeScroll || !activeScroll.matches(".beeui-chat-messages") ||
+          typeof loadHistory !== "function") return;
+      if (activeScroll.scrollTop < 48) loadHistory(true);
+      if (activeScroll.scrollHeight - activeScroll.scrollTop - activeScroll.clientHeight < 48 &&
+          !(newMessagesButton && !newMessagesButton.hidden)) {
+        loadHistory(false);
+      }
+      if (isLatestMessagePage() && activeScroll.scrollHeight - activeScroll.scrollTop - activeScroll.clientHeight < 80 && newMessagesButton) {
+        newMessagesButton.hidden = true;
+        unreadMessageIds.clear();
+      }
+    }, { passive: true, capture: true });
+    function renderMessages(messages, appendOnly, totalCount, prependOlder, allowAdjacentHistory) {
       if (!Array.isArray(messages) || messages.length > 100) throw new Error("Invalid messages");
+      if (composer.args.case_id !== unreadCaseId) {
+        unreadMessageIds.clear();
+        unreadCaseId = composer.args.case_id;
+      }
       messages = messages.map(function (message) {
-        if (canvasChat && message) message = { ...message, actions: [] };
+        if (canvasChat && message) message = { ...message, actions: (message.actions || []).filter(function (action) { return action.canvas_safe === true; }) };
         return message && ["execution", "result"].includes(message.kind)
           ? { text: "", timestamp: "", ...message }
           : message;
@@ -2112,8 +3047,39 @@
         seen.add(message.id); total += message.text.length + (message.details || "").length;
       });
       if (total > 32768) throw new Error("Message limit");
+      var scroll = workspace.querySelector(".beeui-chat-messages");
+      var viewport = captureChatViewport(scroll);
+      var previousCount = Number(workspace.dataset.chatMessageCount || 0);
+      var count = Number.isInteger(totalCount) && totalCount >= 0 ? totalCount : previousCount;
+      var root = workspace.querySelector("[data-chat-messages]");
+      var existingIds = new Set(Array.from(root.querySelectorAll(":scope > [data-message-id]"), function (node) {
+        return node.dataset.messageId;
+      }));
+      var newVisibleMessageIds = messages
+        .filter(function (message) { return message && !existingIds.has(message.id); })
+        .map(function (message) { return message.id; });
+      var hasNewMessages = appendOnly !== false && prependOlder !== true &&
+        allowAdjacentHistory !== "adjacent" && isLatestMessagePage() && newVisibleMessageIds.length > 0;
+      if (hasNewMessages) newVisibleMessageIds.forEach(function (id) { unreadMessageIds.add(id); });
+      var hasUnreadVisibleMessages = messages.some(function (message) {
+        return message && unreadMessageIds.has(message.id);
+      });
+      var preserveUnreadHistory = !isLatestMessagePage() && newMessagesButton &&
+        !newMessagesButton.hidden && allowAdjacentHistory !== "page";
+      if (!isLatestMessagePage() && allowAdjacentHistory !== "page" &&
+          (allowAdjacentHistory !== "adjacent" || preserveUnreadHistory)) {
+        messages = messages.filter(function (message) { return existingIds.has(message.id); });
+      }
       var next = JSON.stringify(messages);
-      if (next === fingerprint) return;
+      if (next === fingerprint) {
+        var unchangedNotice = workspace.querySelector("[data-chat-new-messages]");
+        if (unchangedNotice) {
+          if (!isLatestMessagePage() || isLatestMessageRead(viewport)) unchangedNotice.hidden = true;
+          else if (hasNewMessages || hasUnreadVisibleMessages) unchangedNotice.hidden = false;
+        }
+        workspace.dataset.chatMessageCount = String(count);
+        return;
+      }
       var expandedDetails = new Set();
       workspace.querySelectorAll("[data-message-id] details[open]").forEach(function (node) { expandedDetails.add(node.closest("[data-message-id]").getAttribute("data-message-id")); });
       var nodes = messages.map(function (message) {
@@ -2121,6 +3087,7 @@
         if (message.kind != null && message.kind !== "text") throw new Error("Invalid message kind");
         var bubble = document.createElement("div"), title = document.createElement("div"), author = document.createElement("span"), body = document.createElement("div");
         bubble.className = "chat-bubble" + (message.sender === "operator" ? " chat-bubble-me" : "");
+        bubble.id = "chat-message-" + message.id;
         bubble.setAttribute("data-message-id", message.id);
         title.className = "chat-bubble-title"; author.className = "chat-bubble-author";
         author.textContent = message.name; if (!conversational) title.append(author);
@@ -2137,28 +3104,128 @@
           open.textContent = menuItem.label;
           bubble.append(open);
         }
-        if (message.details) { var details = document.createElement("details"), summary = document.createElement("summary"), detail = document.createElement("div"); details.className = "mt-2"; details.setAttribute("data-chat-message-details", ""); details.open = expandedDetails.has(message.id); summary.textContent = message.details_label; detail.className = "small text-secondary text-break"; detail.textContent = message.details; details.append(summary, detail); bubble.append(details); }
+        if (message.details) { var details = document.createElement("details"), summary = document.createElement("summary"), detail = document.createElement("div"); details.className = "mt-2"; details.id = "chat-message-details-" + message.id; details.setAttribute("data-chat-message-details", ""); details.open = message.details_open === true || expandedDetails.has(message.id); summary.textContent = message.details_label; detail.className = "small text-secondary text-break"; detail.textContent = message.details; details.append(summary, detail); bubble.append(details); }
         if (message.links && message.links.length) { var navigation = document.createElement("nav"); navigation.className = "d-flex flex-wrap gap-2 mt-2"; navigation.setAttribute("aria-label", message.text); message.links.forEach(function (link) { var a = document.createElement("a"); a.href = messageUrl(link.href).href; a.textContent = link.label; navigation.append(a); }); bubble.append(navigation); }
         if (message.actions && message.actions.length) { var actions = document.createElement("div"); actions.className = "d-flex flex-wrap gap-2 mt-2"; message.actions.forEach(function (action) { var button = document.createElement("button"); button.type = "button"; button.className = "btn btn-sm"; button.textContent = action.label; button.disabled = action.disabled; button.setAttribute("data-chat-message-action", ""); var bound = Object.assign({}, action); if (action.redirect) bound.redirect = messageUrl(action.redirect).pathname + messageUrl(action.redirect).search + messageUrl(action.redirect).hash; if (action.navigate) bound.navigate = Object.assign({}, action.navigate, { href: messageUrl(action.navigate.href).pathname + messageUrl(action.navigate.href).search + messageUrl(action.navigate.href).hash }); button.setAttribute("data-chat-action", JSON.stringify(bound)); actions.append(button); }); bubble.append(actions); }
         return bubble;
       });
-      var scroll = workspace.querySelector(".beeui-chat-messages");
-      var scrollTop = scroll.scrollTop;
-      var nearEnd = scroll.scrollHeight - scrollTop - scroll.clientHeight < 80;
       var focused = document.activeElement;
       var focusedCard = focused && focused.matches("[data-chat-inspect], .beeui-result-card") && focused.closest("[data-message-id]");
-      var root = workspace.querySelector("[data-chat-messages]");
       cardTooltips(root, true);
-      root.replaceChildren.apply(root, nodes);
+      root.replaceChildren.apply(root, appendOnly === false ? nodes : mergeMessageNodes(root, nodes, prependOlder === true));
       cardTooltips(root, false);
       if (focusedCard && !inspection.active()) {
         var card = nodes.find(function (node) { return node.dataset.messageId === focusedCard.dataset.messageId; });
         var button = card && card.matches("[data-chat-inspect]:enabled, .beeui-result-card") && card;
         (button || scroll).focus({ preventScroll: true });
       }
-      scroll.scrollTop = nearEnd ? scroll.scrollHeight : scrollTop;
+      restoreChatViewport(scroll, viewport);
+      var newMessages = workspace.querySelector("[data-chat-new-messages]");
+      if (newMessages) {
+        var unread = !newMessages.hidden;
+        newMessages.hidden = !isLatestMessagePage() || isLatestMessageRead(viewport) ||
+          (!hasNewMessages && !hasUnreadVisibleMessages && !unread);
+      }
+      workspace.dataset.chatMessageCount = String(count);
       fingerprint = next;
     }
+    function renderMessagePagination(pagination) {
+      var nav = workspace.querySelector("[data-chat-history-pagination]");
+      if (!nav) return;
+      workspace.dataset.chatPagination = JSON.stringify(pagination);
+      if (pagination == null) { nav.hidden = true; nav.replaceChildren(); return; }
+      if (typeof pagination.label !== "string" || pagination.label.length > 128 ||
+          typeof pagination.load_label !== "string" || pagination.load_label.length > 80 ||
+          typeof pagination.status !== "string" || pagination.status.length > 80 ||
+          !Array.isArray(pagination.links) || pagination.links.length > 4) throw new Error("Invalid message pagination");
+      nav.hidden = false;
+      nav.removeAttribute("aria-hidden");
+      nav.setAttribute("aria-label", pagination.label);
+      var nodes = [];
+      var current = new URL(window.location.href).searchParams.get("message_page");
+      var currentPage = current === null ? Number.MAX_SAFE_INTEGER : Number(current);
+      var earlier = null;
+      pagination.links.forEach(function (link) {
+        if (!link || typeof link.label !== "string" || link.label.length > 80) throw new Error("Invalid message page link");
+        var anchor = document.createElement("a");
+        var pageUrl = messageUrl(link.href);
+        anchor.setAttribute("href", pageUrl.pathname + pageUrl.search + pageUrl.hash);
+        anchor.hidden = true;
+        var page = pageUrl.searchParams.get("message_page");
+        var pageNumber = page === null ? Number.MAX_SAFE_INTEGER : Number(page);
+        if (pageNumber < currentPage && (!earlier || pageNumber > earlier.page)) {
+          earlier = { page: pageNumber, href: anchor.getAttribute("href") };
+        }
+        nodes.push(anchor);
+      });
+      if (earlier) {
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-sm btn-outline-secondary";
+        button.setAttribute("data-chat-history-load", "");
+        button.textContent = pagination.load_label;
+        button.hidden = workspace.dataset.chatHistoryLoadFailed !== "true";
+        nodes.unshift(button);
+      }
+      nav.hidden = !earlier || workspace.dataset.chatHistoryLoadFailed !== "true";
+      nav.replaceChildren.apply(nav, nodes);
+    }
+    workspace.beeuiHandleHistoryPageClick = async function (event) {
+      var loadButton = event.target.closest("[data-chat-history-load]");
+      if (loadButton) {
+        event.preventDefault();
+        loadButton.hidden = true;
+        loadAdjacentHistory(true);
+        return;
+      }
+      var anchor = event.target.closest("a[href]");
+      if (!anchor || !anchor.closest("[data-chat-history-pagination]")) return;
+      var target;
+      try { target = messageUrl(anchor.getAttribute("href")); } catch (_) { return; }
+      var page = target.searchParams.get("message_page");
+      var caseId = target.searchParams.get("run_id");
+      var canvasRoot = anchor.closest("[data-canvas-workspace]");
+      if ((page && !/^\d{1,6}$/.test(page)) || caseId !== composer.args.case_id ||
+          !canvasRoot || canvasRoot.dataset.workspaceCaseId !== caseId) return;
+      event.preventDefault();
+      cancelPageTabRequest();
+      var pageTabRevision = pageTabState.version;
+      historyLoadRevision += 1;
+      if (!canvasRoot || !canvasRoot.dataset.workspaceStatusHref) return;
+      var statusUrl = messageUrl(canvasRoot.dataset.workspaceStatusHref);
+      statusUrl.search = "";
+      statusUrl.searchParams.set("run_id", caseId);
+      statusUrl.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+      if (page !== null) statusUrl.searchParams.set("message_page", page);
+      else statusUrl.searchParams.delete("message_page");
+      try {
+        var response = await fetch(statusUrl.href, { credentials: "same-origin", cache: "no-store", redirect: "error" });
+        var envelope = await boundedJson(response);
+        var presentation = envelope && envelope.ok === true && envelope.data && envelope.data.presentation;
+        var messages = presentation && presentation.messages;
+        if (pageTabRevision !== pageTabState.version || !response.ok ||
+            !Array.isArray(messages) || canvasRoot.dataset.workspaceCaseId !== caseId ||
+            composer.args.case_id !== caseId) return;
+        renderMessages(messages, false, presentation.message_count, false, "page");
+        renderMessagePagination(presentation.message_pagination);
+        if (Number.isInteger(presentation.message_count)) {
+          workspace.dataset.chatMessageCount = String(presentation.message_count);
+        }
+        if (refresh) {
+          refresh.href = statusUrl.pathname + statusUrl.search;
+          workspace.setAttribute("data-refresh", JSON.stringify(refresh));
+        }
+        target.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+        historyCursor = page === null ? null : Number(page);
+        window.history.pushState({}, "", target.href);
+        setSubmitDisabled(false);
+      } catch (historyError) {
+        if (pageTabRevision === pageTabState.version) setSubmitDisabled(false);
+        if (pageTabRevision === pageTabState.version) {
+          offerReadRetry(historyError, function () { return syncCanvasControls(composer.args.case_id); });
+        }
+      }
+    };
     function renderContext(context) {
       var root = workspace.querySelector("[data-chat-context]");
       if (context == null || !root) return;
@@ -2241,18 +3308,45 @@
       if (inspection.active() || closeContextModal) return;
       refreshWorkspace(new URL(window.location.href), "none", focusId);
     }
+    function schedulePoll(generation) {
+      if (generation === pollGeneration && refresh) {
+        timer = setTimeout(function () { poll(generation); }, refresh.interval_ms);
+      }
+    }
     async function poll(generation) {
-      if (generation !== pollGeneration || !refresh || !workspace.isConnected || controller.signal.aborted || attempts >= refresh.max_attempts) return;
+      if (generation !== pollGeneration || !refresh || !workspace.isConnected || controller.signal.aborted) return;
+      if (attempts >= refresh.max_attempts) {
+        setCanvasWaiting("");
+        return;
+      }
       if (document.hidden) { timer = setTimeout(function () { poll(generation); }, refresh.interval_ms); return; }
       attempts += 1;
-      var deadline = setTimeout(function () { notice.textContent = labels.failed; controller.abort(); }, 15000);
+      var pageContext = capturePageContext(composer.args.case_id);
+      var timedOut = false;
+      var deadline = setTimeout(function () {
+        timedOut = true;
+        var timeoutError = new Error("Workspace request timed out");
+        timeoutError.code = "request_timeout";
+        offerReadRetry(timeoutError, function () { return syncCanvasControls(composer.args.case_id); });
+        controller.abort();
+      }, 15000);
       try {
         var pollUrl = safeUrl(refresh.href);
         var graphSection = canvasChat && canvasChat.closest("[data-canvas-workspace]").querySelector("[data-graph-workspace]");
         var response = await fetch(pollUrl, { credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal });
         var envelope = await boundedJson(response);
+        if (!isCurrentPageContext(pageContext)) {
+          schedulePoll(generation);
+          return;
+        }
         var data = envelope && envelope.data && envelope.data.presentation;
-        if (envelope.ok !== true || !data || typeof data.state !== "string" || data.state.length > 80 || typeof data.complete !== "boolean" || !Array.isArray(data.values) || data.values.length > 12) throw new Error("Invalid workspace projection");
+        if (envelope && envelope.ok !== true) {
+          var apiError = new Error("Workspace projection refused");
+          apiError.status = response.status;
+          apiError.code = envelope.error && envelope.error.code;
+          throw apiError;
+        }
+        if (!data || typeof data.state !== "string" || data.state.length > 80 || typeof data.complete !== "boolean" || !Number.isInteger(data.message_count) || data.message_count < 0 || !Array.isArray(data.values) || data.values.length > 12) throw new Error("Invalid workspace projection");
         var canvasRoot = canvasChat && canvasChat.closest("[data-canvas-workspace]");
         if (canvasRoot && typeof envelope.data.display_title === "string" && envelope.data.display_title.length <= 160) {
           var caseTitle = canvasRoot.querySelector("[data-workspace-case-title]");
@@ -2278,8 +3372,27 @@
           }
         }
         renderContext(data.context);
-        renderMessages(data.messages);
+        renderMessages(data.messages, true, data.message_count);
+        renderMessagePagination(data.message_pagination);
+        setCanvasWaiting(data.complete ? "" : "processing");
         workspace.querySelector("[data-chat-state]").textContent = data.state;
+        var pollRevision = envelope.data && envelope.data.revision;
+        if (canvasChat && (typeof pollRevision === "string" || Number.isInteger(pollRevision)) &&
+            String(pollRevision) !== composer.args.revision && !syncingControls) {
+          syncingControls = true;
+          setSubmitDisabled(true);
+          try {
+            await syncCanvasControls(composer.args.case_id);
+            if (generation !== pollGeneration) return;
+            if (!isCurrentPageContext(pageContext)) {
+              schedulePoll(generation);
+              return;
+            }
+          } finally {
+            syncingControls = false;
+            if (!disposed && workspace.isConnected) setSubmitDisabled(false);
+          }
+        }
         data.values.forEach(function (item) {
           if (!item || typeof item.id !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(item.id) || typeof item.value !== "string" || item.value.length > 256) throw new Error("Invalid workspace value");
           document.querySelectorAll("[data-beeui-value-id]").forEach(function (node) { if (node.getAttribute("data-beeui-value-id") === item.id) node.textContent = item.value; });
@@ -2291,23 +3404,54 @@
           terminal = true;
           notice.textContent = "";
           if (canvasChat && composer.args.case_id) {
-            syncingControls = true; submit.disabled = true;
-            try { await syncCanvasControls(composer.args.case_id); }
-            catch (_) { notice.textContent = labels.failed; }
+            syncingControls = true; setSubmitDisabled(true);
+            try {
+              await syncCanvasControls(composer.args.case_id);
+              manualReadRetries = 0;
+            }
+            catch (controlError) {
+              if (!controlError || controlError.code !== "stale_canvas_controls") {
+                offerReadRetry(controlError, function () { return syncCanvasControls(composer.args.case_id); });
+              }
+            }
             finally {
               syncingControls = false;
-              if (!disposed && workspace.isConnected) submit.disabled = composer.disabled;
+              if (!disposed && workspace.isConnected) setSubmitDisabled(false);
             }
           } else finishPolling();
           return;
         }
+        manualReadRetries = 0;
         notice.textContent = "";
       } catch (error) {
-        if (controller.signal.aborted || generation !== pollGeneration) return;
-        notice.textContent = labels.failed;
-        if (++failures >= 5) return;
+        if (controller.signal.aborted || generation !== pollGeneration) {
+          if (timedOut) setCanvasWaiting("");
+          return;
+        }
+        if (!isCurrentPageContext(pageContext)) {
+          schedulePoll(generation);
+          return;
+        }
+        setCanvasWaiting("");
+        if (canvasChat && composer.args.case_id &&
+            (error.code === "case_updating" || error.status === 409)) {
+          try {
+            await syncCanvasControls(composer.args.case_id);
+          } catch (readError) {
+            if (!readError || readError.code !== "stale_canvas_controls") {
+              offerReadRetry(readError, function () { return syncCanvasControls(composer.args.case_id); });
+            }
+          }
+          return;
+        }
+        if (++failures >= 5) {
+          offerReadRetry(error, function () { return syncCanvasControls(composer.args.case_id); });
+          return;
+        }
+        notice.textContent = labels.read_failed || labels.result_failed || "The saved Case could not be read yet. No action was sent.";
+        notice.dataset.canvasSyncError = "true";
       } finally { clearTimeout(deadline); }
-      if (generation === pollGeneration && refresh) timer = setTimeout(function () { poll(generation); }, refresh.interval_ms);
+      schedulePoll(generation);
     }
     workspace.querySelectorAll("[data-chat-select-option]").forEach(function (button) {
       button.addEventListener("click", function () {
@@ -2362,7 +3506,10 @@
         } else { form.reportValidity(); notice.textContent = invalid ? invalid.validationMessage : labels.failed; }
         return;
       }
-      submit.disabled = true;
+      var submittedUrl = new URL(window.location.href);
+      var submittedViewport = captureChatViewport(workspace.querySelector(".beeui-chat-messages"));
+      setSubmitDisabled(true);
+      setCanvasWaiting("sending");
       clearTimeout(timer);
       controller.abort();
       notice.textContent = "";
@@ -2372,24 +3519,46 @@
         headerTitle.disabled = true;
         headerTitle.setAttribute("aria-busy", "true");
       }
-      var payload = Object.assign({}, composer.args);
-      composer.fields.forEach(function (field) { payload[field.name] = form.elements.namedItem(field.name).value; });
+      var fieldValues = {};
+      composer.fields.forEach(function (field) { fieldValues[field.name] = form.elements.namedItem(field.name).value; });
+      var actionId = composer.action_id;
+      var payload = Object.assign({}, composer.args, fieldValues);
+      var currentCaseId = composer.args.case_id;
       var messageInput = form.elements.namedItem("message");
       var sentMessage = messageInput && messageInput.value;
+      var postAttempted = false;
+      var priorMessageIds = new Set(Array.from(workspace.querySelectorAll("[data-chat-messages] [data-message-id]"), function (node) { return node.getAttribute("data-message-id"); }));
       var pendingBubble = null;
+      var pendingId = "pending-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+      function activePendingBubbles() {
+        return Array.from(workspace.querySelectorAll("[data-chat-pending]")).filter(function (node) {
+          return node.dataset.chatPendingId === pendingId;
+        });
+      }
+      function removePendingBubbles() {
+        activePendingBubbles().forEach(function (node) { node.remove(); });
+      }
       if (sentMessage && messageInput.tagName === "TEXTAREA") {
         pendingBubble = document.createElement("div");
         pendingBubble.className = "chat-bubble chat-bubble-me";
         pendingBubble.setAttribute("data-chat-pending", "");
+        pendingBubble.dataset.chatPendingId = pendingId;
         var pendingBody = document.createElement("div");
         pendingBody.className = "chat-bubble-body";
         pendingBody.textContent = composer.redact_pending && mayCarrySecret(sentMessage)
           ? (labels.pending || "Pending")
           : sentMessage;
-        pendingBubble.append(pendingBody);
-        workspace.querySelector("[data-chat-messages]").append(pendingBubble);
+        var sendStatus = document.createElement("span");
+        sendStatus.className = "chat-bubble-send-status small text-secondary";
+        sendStatus.setAttribute("aria-live", "polite");
+        sendStatus.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0 ? "Отправка…" : "Sending…";
+        pendingBubble.append(pendingBody, sendStatus);
         var scroll = workspace.querySelector(".beeui-chat-messages");
-        scroll.scrollTop = scroll.scrollHeight;
+        var viewport = captureChatViewport(scroll);
+        workspace.querySelector("[data-chat-messages]").append(pendingBubble);
+        restoreChatViewport(scroll, viewport);
+        var newMessages = workspace.querySelector("[data-chat-new-messages]");
+        if (newMessages && !isLatestMessageRead(submittedViewport)) newMessages.hidden = false;
         messageInput.value = "";
         messageInput.dispatchEvent(new Event("input", { bubbles: true }));
         pageTabDrafts.delete(pageTabsDraftKey(workspace.closest("[data-beeui-page-tabs-surface]") || workspace, pageTabState.currentUrl));
@@ -2399,17 +3568,36 @@
         messageInput.dispatchEvent(new Event("input", { bubbles: true }));
         pageTabDrafts.delete(pageTabsDraftKey(workspace.closest("[data-beeui-page-tabs-surface]") || workspace, pageTabState.currentUrl));
       }
-      requestBoundedAction("execute", { action_id: composer.action_id, payload: payload }, document.documentElement.lang).then(function (response) {
+      var actionRequest = Promise.resolve();
+      if (canvasChat && currentCaseId) {
+        syncingControls = true;
+        actionRequest = syncCanvasControls(currentCaseId).then(function () {
+          var canvasRoot = workspace.closest("[data-canvas-workspace]");
+          if (!canvasRoot || canvasRoot.dataset.workspaceCaseId !== currentCaseId || composer.args.case_id !== currentCaseId) throw new Error("Case changed");
+          payload = Object.assign({}, composer.args, fieldValues);
+          setSubmitDisabled(true);
+        }).finally(function () { syncingControls = false; });
+      }
+      actionRequest.then(function () {
+        return requestBoundedAction("execute", { action_id: actionId, payload: payload }, document.documentElement.lang, function () { postAttempted = true; });
+      }).then(async function (response) {
         if (disposed) return;
         if (response.ok !== true) {
           var rejected = new Error("Action refused");
           rejected.code = response.error && response.error.code;
           throw rejected;
         }
+        setCanvasWaiting("processing");
         var acceptedMessage = response.data && response.data.accepted_message;
-        if (pendingBubble && typeof acceptedMessage === "string" && acceptedMessage.length <= 2048) {
-          pendingBubble.querySelector(".chat-bubble-body").textContent = acceptedMessage;
-          pendingBubble.removeAttribute("data-chat-pending");
+        var acceptedPending = activePendingBubbles();
+        if (acceptedPending.length && typeof acceptedMessage === "string" && acceptedMessage.length <= 2048) {
+          acceptedPending.forEach(function (bubble) {
+            bubble.querySelector(".chat-bubble-body").textContent = acceptedMessage;
+            var pendingStatus = bubble.querySelector(".chat-bubble-send-status");
+            if (pendingStatus) pendingStatus.remove();
+            bubble.removeAttribute("data-chat-pending");
+            bubble.removeAttribute("data-chat-pending-id");
+          });
         }
         if (composer.navigate) {
           var value = response.data && response.data[composer.navigate.result_key];
@@ -2418,26 +3606,72 @@
           url.searchParams.set(composer.navigate.param, value);
           if (canvasChat) {
             var changedCase = composer.args[composer.navigate.result_key] !== value;
-            syncingControls = true; submit.disabled = true;
+            syncingControls = true; setSubmitDisabled(true);
             syncCanvasControls(value).then(function () {
               if (changedCase) refreshWorkspace(url, "push", null, true);
               else {
                 window.history.pushState({}, "", url.href);
                 if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
               }
-            }).catch(function () {
-              notice.textContent = labels.failed;
+            }).catch(function (error) {
+              if (!error || error.code !== "stale_canvas_controls") {
+                offerReadRetry(error, function () { return syncCanvasControls(value); });
+              }
               if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
             }).finally(function () {
               syncingControls = false;
-              submit.disabled = composer.disabled;
+              setSubmitDisabled(false);
             });
           } else refreshWorkspace(url, "push");
         } else {
           if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
-          refreshWorkspace(new URL(window.location.href), "none");
+          if (canvasChat && currentCaseId) {
+            syncingControls = true;
+            setSubmitDisabled(true);
+            try {
+              await syncCanvasControls(currentCaseId);
+            } catch (readError) {
+              if (!readError || readError.code !== "stale_canvas_controls") {
+                offerReadRetry(readError, function () { return syncCanvasControls(currentCaseId); });
+              }
+            } finally {
+              syncingControls = false;
+              if (!disposed && workspace.isConnected) setSubmitDisabled(false);
+            }
+          } else {
+            refreshWorkspace(submittedUrl, "none", null, false, submittedViewport);
+          }
         }
-      }).catch(function (error) { if (!disposed) {
+      }).catch(async function (error) {
+        if (disposed) {
+          if (sentMessage && !composer.sensitive) {
+            document.querySelectorAll("[data-beeui-chat]").forEach(function (activeWorkspace) {
+              var activeComposer;
+              try { activeComposer = JSON.parse(activeWorkspace.getAttribute("data-composer") || "null"); }
+              catch (_) { return; }
+              if (!activeComposer || activeComposer.args.case_id !== currentCaseId || activeComposer.sensitive) return;
+              var activeForm = activeWorkspace.querySelector("[data-chat-composer]");
+              var activeInput = activeForm && activeForm.elements.namedItem("message");
+              var activeSurface = activeWorkspace.closest("[data-beeui-page-tabs-surface]") || activeWorkspace;
+              pageTabDrafts.set(pageTabsDraftKey(activeSurface, pageTabState.currentUrl), sentMessage);
+              if (activeInput && !activeInput.value) {
+                activeInput.value = sentMessage;
+                activeInput.dispatchEvent(new Event("input", { bubbles: true }));
+              }
+              activeWorkspace.querySelectorAll("[data-chat-pending-id]").forEach(function (node) {
+                if (node.dataset.chatPendingId === pendingId) node.remove();
+              });
+              var activeSubmit = activeForm && activeForm.querySelector('button[type="submit"]');
+              if (activeSubmit && activeComposer.disabled !== true) activeSubmit.disabled = false;
+            });
+          }
+          return;
+        }
+        if (error && error.code === "stale_canvas_controls") {
+          removePendingBubbles();
+          return;
+        }
+        setCanvasWaiting("");
         if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
         var definitelyRejected = error && [
           "input_not_saved",
@@ -2445,25 +3679,133 @@
           "login_post_approval_required"
         ].includes(error.code);
 
+        if (canvasChat && !postAttempted && error &&
+            ["case_updating", "canvas_read_unavailable"].includes(error.code)) {
+          removePendingBubbles();
+          if (messageInput && sentMessage && !composer.sensitive) {
+            messageInput.value = sentMessage;
+            messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          offerReadRetry(error, function () { return syncCanvasControls(currentCaseId); });
+          setSubmitDisabled(false);
+          return;
+        }
+
         if (definitelyRejected) {
-          if (pendingBubble) pendingBubble.remove();
+          removePendingBubbles();
+          if (messageInput && sentMessage && !composer.sensitive) {
+            messageInput.value = sentMessage;
+            messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+          }
         } else if (messageInput && sentMessage && !composer.sensitive && !messageInput.value) {
           messageInput.value = sentMessage;
           messageInput.dispatchEvent(new Event("input", { bubbles: true }));
-          if (pendingBubble) pendingBubble.remove();
+          removePendingBubbles();
         } else if (pendingBubble) {
-          pendingBubble.setAttribute("data-chat-send-uncertain", "");
+          activePendingBubbles().forEach(function (bubble) {
+            bubble.setAttribute("data-chat-send-uncertain", "");
+          });
         }
 
-        notice.textContent = actionFailure(error) + (
-          sentMessage && !definitelyRejected
+        var stateConflict = error && ["revision_conflict", "case_conflict", "case_updating"].includes(error.code);
+        var confirmedSaved = false;
+        var reconciliationError = null;
+        if (currentCaseId && sentMessage && !definitelyRejected) {
+          try {
+            var historyPresentation;
+            if (canvasChat) {
+              var reconciled = await syncCanvasControls(currentCaseId);
+              historyPresentation = reconciled.data.presentation;
+            } else {
+              var canvasRoot = workspace.closest("[data-canvas-workspace]");
+              var historyUrl = messageUrl(canvasRoot && canvasRoot.dataset.workspaceStatusHref || refresh && refresh.href || window.location.href);
+              historyUrl.search = "";
+              historyUrl.searchParams.set("run_id", currentCaseId);
+              historyUrl.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+              var historyResponse = await fetch(historyUrl.href, { credentials: "same-origin", cache: "no-store", redirect: "error" });
+              var historyContentType = (historyResponse.headers.get("content-type") || "").toLowerCase();
+              var historyEnvelope = historyContentType.startsWith("application/json")
+                ? await boundedJson(historyResponse.clone())
+                : null;
+              historyPresentation = historyEnvelope && historyEnvelope.ok === true && historyEnvelope.data && historyEnvelope.data.presentation;
+              if (!historyPresentation && historyContentType.startsWith("text/html")) {
+                var historyDocument = new DOMParser().parseFromString(await historyResponse.text(), "text/html");
+                var historyWorkspace = historyDocument.querySelector("[data-beeui-chat]");
+                if (historyWorkspace) {
+                  var historyMessages = JSON.parse(historyWorkspace.getAttribute("data-messages") || "null");
+                  if (Array.isArray(historyMessages)) historyPresentation = { messages: historyMessages };
+                }
+              }
+            }
+            if (!historyPresentation || !Array.isArray(historyPresentation.messages) ||
+                canvasChat && workspace.closest("[data-canvas-workspace]").dataset.workspaceCaseId !== currentCaseId || composer.args.case_id !== currentCaseId) throw new Error("Conversation history unavailable");
+            confirmedSaved = historyPresentation.messages.some(function (message) {
+              return message.sender === "operator" && message.text === sentMessage && !priorMessageIds.has(message.id);
+            });
+            var viewingHistory = new URL(window.location.href).searchParams.has("message_page");
+            if (!viewingHistory) {
+              renderMessages(historyPresentation.messages);
+              renderMessagePagination(historyPresentation.message_pagination);
+            } else if (confirmedSaved) {
+              var historyNotice = workspace.querySelector("[data-chat-new-messages]");
+              if (historyNotice) historyNotice.hidden = false;
+            }
+            removePendingBubbles();
+          } catch (readError) { reconciliationError = readError; }
+        }
+        if (stateConflict && canvasChat && currentCaseId) {
+          try { await syncCanvasControls(currentCaseId); } catch (controlError) {
+            if (controlError && controlError.code) {
+              error = controlError;
+              stateConflict = ["revision_conflict", "case_conflict", "case_updating"].includes(error.code);
+            }
+          }
+        }
+
+        if (sentMessage && !composer.sensitive && !confirmedSaved) {
+          document.querySelectorAll("[data-beeui-chat]").forEach(function (activeWorkspace) {
+            var activeComposer;
+            try { activeComposer = JSON.parse(activeWorkspace.getAttribute("data-composer") || "null"); }
+            catch (_) { return; }
+            if (!activeComposer || activeComposer.args.case_id !== currentCaseId) return;
+            var activeForm = activeWorkspace.querySelector("[data-chat-composer]");
+            var activeInput = activeForm && activeForm.elements.namedItem("message");
+            var activeSurface = activeWorkspace.closest("[data-beeui-page-tabs-surface]") || activeWorkspace;
+            pageTabDrafts.set(pageTabsDraftKey(activeSurface, pageTabState.currentUrl), sentMessage);
+            if (activeInput && !activeInput.value) {
+              activeInput.value = sentMessage;
+              activeInput.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+          });
+        }
+
+        notice.setAttribute("role", "alert");
+        if (reconciliationError && canvasChat && reconciliationError.code !== "stale_canvas_controls") {
+          offerReadRetry(
+            reconciliationError,
+            function () { return syncCanvasControls(currentCaseId); },
+            document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+              ? "Результат отправки не подтверждён. Повторите только чтение; действие не будет отправлено снова."
+              : "The submission outcome is unconfirmed. Retry reading only; the action will not be sent again."
+          );
+          setSubmitDisabled(false);
+          return;
+        }
+        notice.textContent = confirmedSaved
+          ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+            ? "Сообщение сохранено. Состояние Case обновлено; повторная отправка не выполнялась."
+            : "The message was saved. Case state was refreshed; the action was not sent again.")
+          : stateConflict
             ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
-              ? " Проверьте историю перед повторной отправкой: результат мог быть сохранён."
-              : " Check the history before sending again: the message may have been saved.")
-            : ""
-        );
-        submit.disabled = false; controller = new AbortController();
-      } });
+              ? "Состояние Case изменилось. История и управление обновлены. Проверьте чат перед новым действием."
+              : "The Case changed. History and controls were refreshed. Review the chat before taking another action.")
+            : postAttempted && sentMessage && !definitelyRejected
+              ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                ? "Результат отправки не подтверждён. История проверена; если сообщения нет, черновик восстановлен. Повторная отправка не выполнялась."
+                : "The submission outcome is unconfirmed. History was checked; if the message is absent, the draft was restored. It was not sent again.")
+              : actionFailure(error);
+        setSubmitDisabled(false); controller = new AbortController();
+      });
     });
     workspace.beeuiChatCleanup = function () {
       disposed = true;
@@ -2526,12 +3868,25 @@
       chat.dataset.mode = mode;
       dock.setAttribute("aria-label", label);
       dock.title = label;
-      icon.classList.toggle("ti-layout-sidebar-right", !docked);
-      icon.classList.toggle("ti-arrows-horizontal", docked);
+      icon.classList.toggle("ti-layout-sidebar-left-expand", !docked);
+      icon.classList.toggle("ti-layout-sidebar-left-collapse", docked);
     }
     dock.addEventListener("click", function () {
       place(chat.dataset.mode === "docked" ? "expanded" : "docked");
     });
+    chat.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-canvas-chat-hint]");
+      if (!button || !chat.contains(button) || button.hasAttribute("data-workspace-tool")) return;
+      var input = chat.querySelector("textarea[name=message]");
+      if (!input) return;
+      input.value = button.getAttribute("data-canvas-chat-hint") || "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+      if (input.form && typeof input.form.requestSubmit === "function") input.form.requestSubmit();
+    });
+    function compactFocusTarget() {
+      return chat.querySelector("button[type=submit]:not(:disabled)");
+    }
     chat.addEventListener("click", function (event) {
       if (chat.dataset.mode !== "compact" || event.defaultPrevented ||
           event.target.closest("a, button, input, select, textarea, label, summary, [contenteditable=true]")) return;
@@ -2548,7 +3903,7 @@
           !document.querySelector(overlays)) {
         event.stopPropagation();
         place("compact");
-        dock.focus();
+        compactFocusTarget()?.focus();
       }
     });
     function outsideClick(event) {
@@ -2556,10 +3911,12 @@
           chat.contains(event.target) || document.querySelector(overlays)) return;
       var focused = document.activeElement;
       place("compact");
-      if (chat.contains(focused) && !focused.getClientRects().length) dock.focus();
+      if (chat.contains(focused) && !focused.getClientRects().length) compactFocusTarget()?.focus();
     }
     document.addEventListener("click", outsideClick, true);
-    return function () { document.removeEventListener("click", outsideClick, true); };
+    return function () {
+      document.removeEventListener("click", outsideClick, true);
+    };
   }
 
   function initCanvasWorkspace(workspace) {
@@ -2567,6 +3924,8 @@
     workspace.dataset.initialized = "true";
     var bootstrap = !workspace.dataset.workspaceCaseId;
     var createButton = workspace.querySelector("[data-workspace-new-case]");
+    var emptyAfterDeleteKey = "beeui-empty-after-delete:" + location.pathname;
+    var keepEmptyAfterDelete = bootstrap && sessionStorage.getItem(emptyAfterDeleteKey) === "1";
     var caseError = workspace.querySelector("[data-workspace-case-error]");
     function showCaseError(message) {
       if (!caseError) return;
@@ -2583,7 +3942,40 @@
       var status = workspace.querySelector("[data-workspace-bootstrap-status]");
       if (status) status.hidden = false;
       if (bootstrap) createButton.hidden = true;
-      requestBoundedAction("execute", { action_id: action.action_id, payload: action.args }, document.documentElement.lang).then(function (response) {
+      var postAttempted = false;
+      (async function () {
+        if (!bootstrap) {
+          var statusHref = workspace.dataset.workspaceStatusHref;
+          var prefix = document.body.getAttribute("data-beeui-route-prefix") || "";
+          if (prefix && statusHref && statusHref.charAt(0) === "/" &&
+              statusHref.indexOf(prefix + "/") !== 0 && statusHref !== prefix) {
+            statusHref = prefix + statusHref;
+          }
+          var statusUrl = new URL(statusHref || "", window.location.href);
+          statusUrl.searchParams.set("run_id", workspace.dataset.workspaceCaseId || "");
+          statusUrl.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+          statusUrl.searchParams.set("canvas", "controls");
+          var statusResponse = await fetch(statusUrl.href, { credentials: "same-origin", cache: "no-store", redirect: "error" });
+          var statusEnvelope = await statusResponse.json().catch(function () { return {}; });
+          var freshAction = statusEnvelope.data && statusEnvelope.data.case_selector && statusEnvelope.data.case_selector.new_action;
+          if (!statusResponse.ok || statusEnvelope.ok !== true || !freshAction ||
+              typeof freshAction.action_id !== "string" ||
+              !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(freshAction.action_id) ||
+              !freshAction.args || typeof freshAction.args !== "object" ||
+              Array.isArray(freshAction.args)) {
+            var refreshFailure = new Error("Case creation authorization unavailable");
+            refreshFailure.code = statusEnvelope.error && statusEnvelope.error.code;
+            throw refreshFailure;
+          }
+          action = freshAction;
+        }
+        return requestBoundedAction("execute", { action_id: action.action_id, payload: action.args }, document.documentElement.lang, function () { postAttempted = true; });
+      })().then(function (response) {
+        if (!response || response.ok !== true) {
+          var refused = new Error("Case creation was not confirmed");
+          refused.code = response && response.error && response.error.code;
+          throw refused;
+        }
         var caseId = response && response.ok === true && response.data && response.data.case_id;
         if (typeof caseId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(caseId)) throw new Error("Invalid Case identity");
         var url = new URL(window.location.href);
@@ -2594,17 +3986,35 @@
         url.hash = "";
         if (bootstrap) window.location.replace(url.href);
         else window.location.assign(url.href);
-      }).catch(function () {
+      }).catch(function (error) {
+        var ru = document.documentElement.lang.toLowerCase().indexOf("ru") === 0;
+        if (postAttempted && !(error && error.code === "action_expired")) {
+          createButton.disabled = true;
+          createButton.hidden = false;
+          if (status) status.hidden = true;
+          showCaseError(ru
+            ? "Не удалось подтвердить создание кейса. Проверьте список кейсов, прежде чем повторять."
+            : "Could not confirm Case creation. Check the Case list before retrying.");
+          return;
+        }
         createButton.disabled = false;
         createButton.hidden = false;
         if (status) status.hidden = true;
-        showCaseError(document.documentElement.lang === "ru" ? "Не удалось создать кейс." : "Could not create Case.");
+        showCaseError(error && error.code === "action_expired"
+          ? (ru ? "Срок действия разрешения на создание кейса истёк. Кейс не создан; нажмите «+» ещё раз." : "Case creation authorization expired. No Case was created; click + to retry.")
+          : (ru ? "Не удалось обновить разрешение на создание кейса. Кейс не создан; повторите попытку." : "Could not refresh Case creation authorization. No Case was created; try again."));
         if (bootstrap) createButton.focus();
       });
     }
-    if (createButton) createButton.addEventListener("click", createCase);
+    if (createButton) createButton.addEventListener("click", function () {
+      if (keepEmptyAfterDelete) {
+        keepEmptyAfterDelete = false;
+        sessionStorage.removeItem(emptyAfterDeleteKey);
+      }
+      createCase();
+    });
     if (bootstrap) {
-      if (createButton) createCase();
+      if (createButton && !keepEmptyAfterDelete) createCase();
       return;
     }
     var chat = workspace.querySelector("[data-canvas-chat]");
@@ -2680,6 +4090,12 @@
     }, true);
     var sections = Array.from(panels.querySelectorAll("[data-workspace-panel]"));
     var resizeHandle = panels.querySelector("[data-workspace-panel-resize]");
+    var panelModalRoot = workspace.querySelector("[data-workspace-panel-modal]");
+    var panelModalBody = panelModalRoot && panelModalRoot.querySelector("[data-workspace-panel-modal-body]");
+    var Modal = (window.tabler || window.bootstrap || {}).Modal;
+    var panelModal = panelModalRoot && Modal ? new Modal(panelModalRoot) : null;
+    var centered = false;
+    var restoreSide = false;
     var panelWidth = 380;
     var key = "beeui-canvas-panel:" + location.pathname + ":" + workspace.id;
     var active = workspace.dataset.activePanel;
@@ -2691,6 +4107,8 @@
     var networkController = new AbortController();
     var networkGeneration = 0;
     var networkTimer = 0;
+    var panelGeneration = 0;
+    var panelController = new AbortController();
     if (window.tabler && window.tabler.Tooltip) {
       tools.forEach(function (tool) {
         tooltips.set(tool, new window.tabler.Tooltip(tool, {
@@ -2813,9 +4231,88 @@
       url.searchParams.set("canvas", "network");
       return url.href;
     }
+    function stopPanelRefresh() {
+      panelGeneration += 1;
+      panelController.abort();
+      panelController = new AbortController();
+    }
+    function canvasPanelUrl(caseId, panel) {
+      var url = messageUrl(workspace.dataset.workspaceStatusHref);
+      url.searchParams.set("run_id", caseId);
+      url.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+      url.searchParams.set("canvas", panel);
+      return url.href;
+    }
+    function renderCanvasOverview(projection) {
+      if (!projection || !Array.isArray(projection.items)) throw new Error("Invalid Overview projection");
+      var panel = sections.find(function (section) { return section.dataset.workspacePanel === "overview"; });
+      var grid = panel && panel.querySelector(".datagrid");
+      if (!grid) throw new Error("Overview panel unavailable");
+      var items = document.createDocumentFragment();
+      projection.items.forEach(function (item) {
+        if (!item || typeof item.label !== "string" || typeof item.value !== "string" && typeof item.value !== "number") throw new Error("Invalid Overview item");
+        var row = document.createElement("div"), label = document.createElement("dt"), value = document.createElement("dd");
+        row.className = "datagrid-item"; label.className = "datagrid-title text-break"; value.className = "datagrid-content text-break mb-0";
+        label.textContent = item.label; value.textContent = String(item.value); row.append(label, value); items.append(row);
+      });
+      grid.replaceChildren(items);
+    }
+    function renderCanvasResults(projection) {
+      if (!Array.isArray(projection) || projection.length > 4) throw new Error("Invalid Results projection");
+      var panel = sections.find(function (section) { return section.dataset.workspacePanel === "results"; });
+      var content = panel && panel.querySelector(":scope > .card-body");
+      if (!content) throw new Error("Results panel unavailable");
+      var cards = document.createDocumentFragment();
+      projection.forEach(function (group) {
+        if (!group || typeof group.title !== "string" || !Array.isArray(group.items) || group.items.length > 32) throw new Error("Invalid Results group");
+        var card = document.createElement("div"), header = document.createElement("div"), title = document.createElement("h3"), list = document.createElement("div");
+        card.className = "card"; header.className = "card-header"; title.className = "card-title"; title.textContent = group.title; header.append(title);
+        list.className = "list-group list-group-flush";
+        group.items.forEach(function (item) {
+          if (!item || typeof item.label !== "string") throw new Error("Invalid Results item");
+          var row = document.createElement("div"); row.className = "list-group-item";
+          if (typeof item.href === "string") {
+            var href = messageUrl(item.href);
+            if (href.origin !== window.location.origin || !href.pathname.startsWith("/beescan")) throw new Error("Invalid Results link");
+            var link = document.createElement("a"); link.href = href.pathname + href.search + href.hash; link.className = "text-reset text-decoration-none d-block"; link.textContent = item.label; row.append(link);
+          } else {
+            var text = document.createElement("span"); text.className = "text-secondary"; text.textContent = item.label; row.append(text);
+          }
+          list.append(row);
+        });
+        card.append(header, list); cards.append(card);
+      });
+      content.replaceChildren(cards);
+    }
+    async function refreshCanvasPanel(panel, caseId) {
+      stopPanelRefresh();
+      var generation = panelGeneration;
+      if (!caseId) return;
+      try {
+        var response;
+        for (var attempt = 0; attempt < 5; attempt += 1) {
+          response = await fetch(canvasPanelUrl(caseId, panel), {
+            credentials: "same-origin", cache: "no-store", redirect: "error",
+            signal: panelController.signal
+          });
+          if (response.status !== 409 || attempt === 4) break;
+          await new Promise(function (resolve) { setTimeout(resolve, 100); });
+        }
+        var envelope = await boundedJson(response);
+        var data = envelope && envelope.data;
+        if (!response.ok || envelope.ok !== true || !data || data.case_id !== caseId || !Number.isInteger(data.revision) || !data.presentation) throw new Error("Canvas panel unavailable");
+        if (!workspace.isConnected || activeCaseId() !== caseId || active !== panel || generation !== panelGeneration) return;
+        if (panel === "overview") renderCanvasOverview(data.presentation.canvas_overview);
+        else renderCanvasResults(data.presentation.canvas_results);
+      } catch (error) {
+        if (error.name !== "AbortError") console.warn("BeeUI Canvas panel refresh unavailable");
+      }
+    }
     function renderNetworkRows(projection) {
       if (!projection || !Array.isArray(projection.rows)) throw new Error("Invalid Network projection");
-      var panel = panels.querySelector('[data-workspace-panel="network"]');
+      var panel = sections.find(function (section) {
+        return section.dataset.workspacePanel === "network";
+      });
       var body = panel && panel.querySelector("tbody");
       if (!body && panel) {
         var table = document.createElement("table"), head = document.createElement("thead"), row = document.createElement("tr");
@@ -2877,8 +4374,10 @@
     var resetCases = null;
     function caseChanged() {
       stopNetworkRefresh();
+      stopPanelRefresh();
       if (resetCases) resetCases();
       if (active === "network") startNetworkRefresh();
+      else if (active === "overview" || active === "results") refreshCanvasPanel(active, activeCaseId());
     }
     workspace.addEventListener("beeuiworkspacecasechange", caseChanged);
     function show(panel, moveFocus) {
@@ -2886,6 +4385,8 @@
       active = panel;
       if (active === "network") startNetworkRefresh();
       else stopNetworkRefresh();
+      if (active === "overview" || active === "results") refreshCanvasPanel(active, activeCaseId());
+      else stopPanelRefresh();
       if (active) panels.hidden = false;
       var heading;
       tools.forEach(function (tool) {
@@ -2896,7 +4397,9 @@
         if (!section.hidden) heading = section.querySelector("h2");
       });
       if (active === "terminal" && window.beeuiEnsureManagedTerminal) {
-        window.beeuiEnsureManagedTerminal(panels.querySelector('[data-workspace-panel="terminal"]'));
+        window.beeuiEnsureManagedTerminal(sections.find(function (section) {
+          return section.dataset.workspacePanel === "terminal";
+        }));
       }
       if (heading) panels.setAttribute("aria-labelledby", heading.id);
       if (drawer && mobile.matches) {
@@ -2913,6 +4416,61 @@
       panels.hidden = !active;
       if (moveFocus && heading) heading.focus();
       if (moveFocus && !active && previous) previous.focus();
+    }
+    function setPanelPlacement(center) {
+      if (!active || !panelModal || !panelModalBody || centered === center) return;
+      var section = sections.find(function (candidate) {
+        return candidate.dataset.workspacePanel === active;
+      });
+      if (!section) return;
+      if (center) {
+        centered = true;
+        restoreSide = false;
+        panels.hidden = true;
+        section.classList.add("modal-content");
+        section.querySelector(":scope > header").classList.add("modal-header");
+        section.querySelector(":scope > .card-body").classList.add("modal-body");
+        panelModalBody.append(section);
+        panelModalRoot.setAttribute("aria-labelledby", section.getAttribute("aria-labelledby"));
+        section.querySelectorAll("[data-workspace-panel-placement]").forEach(function (button) {
+          button.setAttribute("aria-label", document.documentElement.lang === "ru" ? "Вернуть панель справа" : "Return panel to side");
+          button.title = button.getAttribute("aria-label");
+          button.querySelector("i").className = "ti ti-layout-sidebar-right";
+        });
+        panelModal.show();
+        if (active === "terminal" && window.beeuiEnsureManagedTerminal) {
+          window.beeuiEnsureManagedTerminal(section);
+        }
+        return;
+      }
+      restoreSide = true;
+      panelModal.hide();
+    }
+    if (panelModalRoot) {
+      panelModalRoot.addEventListener("hidden.bs.modal", function () {
+        var section = sections.find(function (candidate) {
+          return candidate.parentElement === panelModalBody;
+        });
+        if (section) {
+          section.classList.remove("modal-content");
+          section.querySelector(":scope > header").classList.remove("modal-header");
+          section.querySelector(":scope > .card-body").classList.remove("modal-body");
+          panels.append(section);
+        }
+        if (section) section.querySelectorAll("[data-workspace-panel-placement]").forEach(function (button) {
+          button.setAttribute("aria-label", document.documentElement.lang === "ru" ? "Развернуть панель" : "Expand panel");
+          button.title = button.getAttribute("aria-label");
+          button.querySelector("i").className = "ti ti-arrows-maximize";
+        });
+        var returnToSide = restoreSide && (!mobile || !mobile.matches);
+        centered = false;
+        restoreSide = false;
+        if (returnToSide) {
+          panels.hidden = false;
+          var placement = section && section.querySelector("[data-workspace-panel-placement]");
+          if (placement) placement.focus();
+        } else show(mobile && mobile.matches ? active : "", false);
+      });
     }
     function resize() {
       workspace.style.setProperty("--beeui-workspace-panel-width", panelWidth + "px");
@@ -3068,7 +4626,9 @@
               url.search = "";
               if (lang) url.searchParams.set("lang", lang);
               url.hash = "";
-              window.location.assign(url.href);
+              sessionStorage.setItem("beeui-empty-after-delete:" + url.pathname, "1");
+              window.history.replaceState(null, "", url.href);
+              window.location.replace(url.href);
             } else if (deleteRow && deleteRow.isConnected) deleteRow.remove();
           });
         } catch (_) {}
@@ -3107,9 +4667,23 @@
       var tool = event.target.closest("[data-workspace-tool]");
       if (tool) {
         if (tooltips.has(tool)) tooltips.get(tool).hide();
-        show(tool.dataset.workspaceTool === active ? "" : tool.dataset.workspaceTool, true);
+        show(
+          tool.hasAttribute("data-workspace-open")
+            ? tool.dataset.workspaceTool
+            : tool.dataset.workspaceTool === active
+              ? ""
+              : tool.dataset.workspaceTool,
+          true
+        );
       }
-      else if (event.target.closest("[data-workspace-close]")) show("", true);
+      else if (event.target.closest("[data-workspace-panel-placement]")) {
+        setPanelPlacement(!centered);
+        return;
+      }
+      else if (event.target.closest("[data-workspace-close]")) {
+        if (centered) panelModal.hide();
+        else show("", true);
+      }
       else return;
       save();
     });
@@ -3264,7 +4838,10 @@
     });
     if (drawer) {
       var switchViewport = function () {
-        if (mobile.matches) show(active, false);
+        if (mobile.matches) {
+          if (centered) panelModal.hide();
+          else show(active, false);
+        }
         else if (panels.matches(".show, .showing")) drawer.hide();
       };
       mobile.addEventListener("change", switchViewport);
@@ -3289,6 +4866,7 @@
         mobile.removeEventListener("change", switchViewport);
         drawer.dispose();
       }
+      if (panelModal) panelModal.dispose();
       tooltips.forEach(function (tooltip) { tooltip.dispose(); });
     };
   }
@@ -3394,6 +4972,9 @@
     }
     cancelPageTabRequest();
     var version = pageTabState.version;
+    var requestedUrl = new URL(url.href || url, window.location.href);
+    var requestedCaseId = requestedUrl.searchParams.get("run_id");
+    var requestedMessagePage = requestedUrl.searchParams.get("message_page");
     var controller = typeof AbortController === "function" ? new AbortController() : null;
     pageTabState.controller = controller;
     var options = { credentials: "same-origin", headers: { Accept: "text/html" } };
@@ -3404,6 +4985,12 @@
       return response.text().then(function (html) { return { html: html, url: responseUrl }; });
     }).then(function (result) {
       if (pageTabState.version !== version || (canReplace && !canReplace())) return;
+      if (historyMode !== "push" &&
+          (surface.matches("[data-beeui-chat]") || surface.matches("[data-canvas-workspace]"))) {
+        var currentUrl = new URL(window.location.href);
+        if (currentUrl.searchParams.get("run_id") !== requestedCaseId ||
+            currentUrl.searchParams.get("message_page") !== requestedMessagePage) return;
+      }
       var documentNode = new DOMParser().parseFromString(result.html, "text/html");
       var surfaceId = surface.getAttribute("data-beeui-page-tabs-surface");
       var chat = surface.matches("[data-beeui-chat]");
@@ -3428,10 +5015,11 @@
       if (historyMode === "push") window.history.pushState({}, "", result.url.href);
       if (historyMode === "replace") window.history.replaceState({}, "", result.url.href);
       pageTabState.currentUrl = result.url.href;
-      if (restored) restored(replacement);
       if (chat) initChatWorkspace(replacement);
       if (canvas) initCanvasWorkspace(replacement);
       initComponents(replacement);
+      if (canvas) replacement.querySelectorAll("[data-beeui-chat]").forEach(initChatWorkspace);
+      if (restored) restored(replacement);
     }).catch(function (error) {
       if (pageTabState.version !== version || (error && error.name === "AbortError")) return;
       if (canReplace && !canReplace()) return;
@@ -3465,5 +5053,12 @@
     if (surface) replacePageTabs(surface, new URL(window.location.href), "none");
   });
 
+  document.addEventListener("click", function (event) {
+    if (!(event.target instanceof Element)) return;
+    var navigation = event.target.closest("[data-chat-history-pagination]");
+    var workspace = navigation && navigation.closest("[data-beeui-chat]");
+    if (!workspace || typeof workspace.beeuiHandleHistoryPageClick !== "function") return;
+    workspace.beeuiHandleHistoryPageClick(event);
+  }, true);
   initComponents(document);
 })();

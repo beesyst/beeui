@@ -4,6 +4,7 @@
         <div class="modal-header"><h3 class="modal-title text-break" id="{{ inspector_prefix }}-inspector-title" data-inspector-title>{{ inspector_label }}</h3><button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="{{ close_label }}"></button></div>
         <div class="modal-body">
           <p class="text-secondary" data-inspector-notice role="status"></p>
+          <p class="small text-secondary" data-inspector-context hidden></p>
           {% set sections = {'overview': ('Обзор' if ru else 'Overview'), 'checks': ('Проверки' if ru else 'Checks'), 'events': ('Хронология' if ru else 'Timeline / Events'), 'logs': ('Журнал' if ru else 'Logs'), 'technical': ('Технические детали' if ru else 'Technical Details'), 'connections': ('Связи' if ru else 'Connections')} %}
           <div class="row g-2">
             {% for key, title in sections.items() %}

@@ -83,17 +83,40 @@
       error.hidden = false;
       if (output) { output.writeln(safe(message)); redraw(); }
     }
+    async function synchronizeContext() {
+      var workspace = terminal.closest("[data-canvas-workspace]");
+      if (!terminal.isConnected || workspace && workspace.dataset.workspaceCaseId !== context.case_id) {
+        throw new Error("Terminal Case changed. Reopen Terminal for the current Case.");
+      }
+      var url = new URL(prefix + "/api/beescan/status", window.location.href);
+      url.searchParams.set("run_id", context.case_id);
+      url.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+      url.searchParams.set("canvas", "controls");
+      var response = await fetch(url.href, { credentials: "same-origin", cache: "no-store", redirect: "error" });
+      var envelope = await response.json();
+      var args = envelope && envelope.ok === true && envelope.data && envelope.data.presentation &&
+        envelope.data.presentation.canvas_composer && envelope.data.presentation.canvas_composer.args;
+      if (!response.ok || !args || args.case_id !== context.case_id ||
+          typeof args.revision !== "string" || !/^\d{1,6}$/.test(args.revision) ||
+          typeof args.nonce !== "string" || !args.nonce) {
+        throw new Error("Could not refresh Terminal Case authorization. Reopen Terminal and try again.");
+      }
+      context = { case_id: args.case_id, revision: args.revision, nonce: args.nonce };
+      terminal.dataset.terminalContext = JSON.stringify(context);
+      return context;
+    }
     async function invoke(action, extra) {
       if (actionBusy) throw new Error("Terminal action in progress");
       actionBusy = true;
       error.hidden = true;
+      var freshContext = await synchronizeContext();
       var csrf = await fetch(prefix + "/auth/csrf", { credentials: "same-origin" });
       if (!csrf.ok) throw new Error("Authorization unavailable");
       var token = await csrf.json();
       var response = await fetch(prefix + "/api/actions/execute", {
         method: "POST", credentials: "same-origin", redirect: "error",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": (token.data || {}).csrf_token || "" },
-        body: JSON.stringify({ action_id: action, payload: Object.assign({}, context, extra) })
+        body: JSON.stringify({ action_id: action, payload: Object.assign({}, freshContext, extra) })
       });
       var result = await response.json();
       if (!response.ok || result.ok === false || result.status === "error") throw new Error((result.error || {}).message || "Action refused");
@@ -150,7 +173,7 @@
       });
     });
     async function create(button) {
-      var contextKey = terminal.dataset.terminalContext;
+      var caseId = context.case_id;
       requestFocusAfterRefresh();
       button.disabled = true;
       try {
@@ -158,7 +181,8 @@
         try { sessionStorage.removeItem(closedKey); } catch (_) {}
         try { sessionStorage.setItem(selectionKey, result.tab_id); } catch (_) {}
         var visible = document.querySelector("[data-managed-terminal]");
-        if (terminal.isConnected && visible === terminal && visible.dataset.terminalContext === contextKey) {
+        var visibleContext = visible && JSON.parse(visible.dataset.terminalContext || "null");
+        if (terminal.isConnected && visible === terminal && visibleContext && visibleContext.case_id === caseId) {
           await refresh(result.tab_id);
         }
       } catch (reason) {

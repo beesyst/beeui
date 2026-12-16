@@ -64,13 +64,18 @@
     <div data-chat-resize="top" class="beeui-chat-resize beeui-chat-resize-top" aria-hidden="true"></div>
     <div data-chat-resize="left" class="beeui-chat-resize beeui-chat-resize-left" aria-hidden="true"></div>
     <div data-chat-resize="right" class="beeui-chat-resize beeui-chat-resize-right" aria-hidden="true"></div>
-    <div class="beeui-canvas-chat-toolbar">
-      <button type="button" class="btn btn-sm btn-icon btn-ghost-secondary ms-auto" data-canvas-chat-dock
-              data-dock-label="{{ 'Закрепить справа' if ru else 'Dock on the right' }}"
+    <div class="beeui-canvas-chat-controls">
+      <button type="button" class="btn btn-sm btn-icon btn-ghost-secondary" disabled
+              aria-label="{{ 'Новый чат — скоро' if ru else 'New chat — coming soon' }}"
+              title="{{ 'Новый чат — скоро' if ru else 'New chat — coming soon' }}">
+        <i class="ti ti-edit" aria-hidden="true"></i>
+      </button>
+      <button type="button" class="btn btn-sm btn-icon btn-ghost-secondary" data-canvas-chat-dock
+              data-dock-label="{{ 'Закрепить слева' if ru else 'Dock on the left' }}"
               data-center-label="{{ 'Вернуть в центр' if ru else 'Return to center' }}"
-              aria-label="{{ 'Закрепить справа' if ru else 'Dock on the right' }}"
-              title="{{ 'Закрепить справа' if ru else 'Dock on the right' }}">
-        <i class="ti ti-layout-sidebar-right" aria-hidden="true"></i>
+              aria-label="{{ 'Закрепить слева' if ru else 'Dock on the left' }}"
+              title="{{ 'Закрепить слева' if ru else 'Dock on the left' }}">
+        <i class="ti ti-layout-sidebar-left-expand" aria-hidden="true"></i>
       </button>
     </div>
     {% with block = block.chat, canvas_chat = true %}
@@ -91,6 +96,11 @@
              {% if block.active_panel != panel.id %}hidden{% endif %}>
       <header class="card-header gap-2">
         <h2 class="card-title me-auto" id="{{ panel_id }}-heading" tabindex="-1">{{ panel.label }}</h2>
+        <button type="button" class="btn btn-icon btn-ghost-secondary" data-workspace-panel-placement
+                aria-label="{{ 'Развернуть панель' if ru else 'Expand panel' }}"
+                title="{{ 'Развернуть панель' if ru else 'Expand panel' }}">
+          <i class="ti ti-arrows-maximize" aria-hidden="true"></i>
+        </button>
         <button type="button" class="btn-close" data-workspace-close
                 aria-label="{{ 'Закрыть панель' if ru else 'Close panel' }}"></button>
       </header>
@@ -104,6 +114,9 @@
     </section>
     {% endfor %}
   </aside>
+  <div class="modal fade beeui-workspace-panel-modal" tabindex="-1" aria-hidden="true" data-workspace-panel-modal>
+    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable" data-workspace-panel-modal-body></div>
+  </div>
   <nav class="beeui-workspace-rail" aria-label="{{ 'Панели рабочего пространства' if ru else 'Workspace panels' }}">
     {% for panel in block.panels %}
     <button type="button" class="btn btn-icon btn-ghost-secondary" data-workspace-tool="{{ panel.id }}"

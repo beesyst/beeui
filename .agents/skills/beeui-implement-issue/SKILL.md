@@ -169,10 +169,11 @@ Run all checks required by:
 - `docs/SECURITY.md`;
 - the affected public contract.
 
+Select FAST or RELEASE using the canonical test execution policy in `AGENTS.md`. Security checks remain required in either stage when the changed boundary requires them.
+
 As applicable, verify:
 
 - targeted regression behavior;
-- the full test suite;
 - expected repository entrypoints;
 - affected HTML and JSON routes;
 - route-prefix and embedded-mount behavior;

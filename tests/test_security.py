@@ -12,6 +12,7 @@ from beeui_module.adapters.envelopes import (
     AdapterErrorResult,
     AdapterMetadata,
     AdapterResult,
+    error_result,
     ok_result,
 )
 from beeui_module.auth.models import SessionData, UserRole
@@ -465,7 +466,7 @@ def test_mounted_auth_uses_effective_external_prefix() -> None:
     login = client.get("/ui/auth/login")
     assert login.status_code == 200
     assert 'action="/ui/auth/login"' in login.text
-    assert 'href="/ui/static/css/beeui.css?v=5"' in login.text
+    assert 'href="/ui/static/css/beeui.css?v=10"' in login.text
 
     signed_in = client.post(
         "/ui/auth/login",
@@ -728,7 +729,6 @@ def test_bounded_action_routes_enforce_transport_boundary() -> None:
         ).status_code
         == 200
     )
-
     mounted_settings = load_settings(settings_path())
     mounted_settings["auth"] = _make_auth_settings(enabled=True)
     mounted_settings["features"]["operator_actions"] = True
@@ -745,6 +745,83 @@ def test_bounded_action_routes_enforce_transport_boundary() -> None:
         ).status_code
         == 200
     )
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("idor_result_refused", 403),
+        ("idor_result_parent_mismatch", 403),
+        ("idor_result_candidate_mismatch", 403),
+        ("idor_result_finding_mismatch", 403),
+        ("idor_result_evidence_mismatch", 403),
+        ("idor_result_profile_mismatch", 403),
+        ("idor_result_principal_mismatch", 403),
+        ("idor_result_origin_mismatch", 403),
+        ("idor_result_expired", 409),
+        ("idor_result_unavailable", 409),
+        ("idor_result_outcome_unavailable", 503),
+    ],
+)
+def test_idor_reveal_refusal_preserves_http_error_code(code: str, status: int) -> None:
+    settings = load_settings(settings_path())
+    settings["auth"] = _make_auth_settings(enabled=True)
+    settings["features"]["operator_actions"] = True
+
+    class ActionAdapter(ProductUiAdapterBase):
+        def __init__(self) -> None:
+            super().__init__(
+                AdapterMetadata(product_id="test", title="Test", version="1.0")
+            )
+
+        def execute_action(
+            self,
+            action_id: str,
+            payload: dict[str, Any],
+            actor: dict[str, str] | None = None,
+        ) -> AdapterResult | AdapterErrorResult:
+            assert action_id == "beescan_idor_result_reveal"
+            return error_result(code, "Controlled reveal refusal")
+
+        def preview_action(
+            self, action_id: str, payload: dict[str, Any]
+        ) -> AdapterResult | AdapterErrorResult:
+            return error_result("not_found", "Unknown action")
+
+        def get_dashboard(self) -> AdapterResult | AdapterErrorResult:
+            return ok_result({})
+
+        def list_runs(self) -> AdapterResult | AdapterErrorResult:
+            return ok_result([])
+
+        def get_run(self, run_id: str) -> AdapterResult | AdapterErrorResult:
+            return ok_result({"id": run_id})
+
+        def list_artifacts(self, run_id: str) -> AdapterResult | AdapterErrorResult:
+            return ok_result([])
+
+        def read_artifact(
+            self, run_id: str, artifact_id: str
+        ) -> AdapterResult | AdapterErrorResult:
+            return ok_result({})
+
+        def get_config_read_model(self) -> AdapterResult | AdapterErrorResult:
+            return ok_result({})
+
+    client = TestClient(create_beeui_app(settings=settings, adapter=ActionAdapter()))
+    _login(client, token=_TEST_OPERATOR_TOKEN)
+    csrf = client.get("/auth/csrf").json()["data"]["csrf_token"]
+    response = client.post(
+        "/api/actions/execute",
+        json={
+            "action_id": "beescan_idor_result_reveal",
+            "payload": {"case_id": "case", "run_id": "run", "finding_id": "finding"},
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
 
 
 def test_no_adapter_call_when_unauthenticated() -> None:

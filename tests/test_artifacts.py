@@ -20,7 +20,11 @@ from beeui_module.artifacts.preview import (
     MAX_JSONL_ROWS,
     build_preview,
 )
-from beeui_module.artifacts.redaction import redact_text, redact_value
+from beeui_module.artifacts.redaction import (
+    OneTimeDisplay,
+    redact_text,
+    redact_value,
+)
 from beeui_module.web.app import create_beeui_app
 
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "beecap"
@@ -143,6 +147,13 @@ class TestRedaction:
         assert redacted["safe_field"] == "hello"
         assert redacted["nested"]["api_secret"] == "*** REDACTED ***"
         assert redacted["nested"]["name"] == "test"
+
+    def test_one_time_display_requires_an_explicit_marker(self) -> None:
+        value = "synthetic-one-time-key"
+        assert redact_value({"api_key": value})["api_key"] == "*** REDACTED ***"
+        marked = redact_value({"api_key": OneTimeDisplay(value)})
+        assert marked["api_key"] == value
+        assert value not in repr(OneTimeDisplay(value))
 
     def test_redact_list(self) -> None:
         data = [{"token": "abc"}, {"name": "hello"}]

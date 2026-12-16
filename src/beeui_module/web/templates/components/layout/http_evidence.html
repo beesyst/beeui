@@ -8,7 +8,7 @@
     </ul>
     <div class="tab-content pt-3">
       {% for tab in block.tabs %}
-        <div class="tab-pane fade{% if loop.first %} show active{% endif %}" id="{{ block.id }}-{{ tab.id }}" role="tabpanel"><dl class="datagrid mb-0">{% for item in tab.items %}<div class="datagrid-item"><dt class="datagrid-title text-break">{{ item.label }}</dt><dd class="datagrid-content text-break mb-0">{{ item.value }}</dd></div>{% endfor %}</dl></div>
+          <div class="tab-pane fade{% if loop.first %} show active{% endif %}" id="{{ block.id }}-{{ tab.id }}" role="tabpanel"><dl class="datagrid mb-0">{% for item in tab["items"] %}<div class="datagrid-item"><dt class="datagrid-title text-break">{{ item.label }}</dt><dd class="datagrid-content text-break mb-0">{{ item.value }}</dd></div>{% endfor %}</dl></div>
       {% endfor %}
     </div>
   </div>

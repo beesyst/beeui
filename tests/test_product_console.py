@@ -240,7 +240,7 @@ def test_mounted_artifact_and_catalog_links_use_effective_external_prefix() -> N
 
     catalog = client.get("/ui/components?lang=ru")
     assert catalog.status_code == 200
-    assert 'href="/ui/static/css/beeui.css?v=36"' in catalog.text
+    assert 'href="/ui/static/css/beeui.css?v=41"' in catalog.text
     assert 'href="/ui/"' in catalog.text
     assert 'href="/ui/components/interface?lang=ru"' in catalog.text
     assert 'href="/ui/components?lang=en"' in catalog.text
@@ -1923,7 +1923,8 @@ def test_direct_table_actions_use_strict_refresh_and_controlled_icons() -> None:
 
     assert "replaceLiveTable(table, new URL(window.location.href), true" in source
     assert "if (strict) {" in source
-    assert "window.location.assign(url.href);" in source
+    assert 'window.history.replaceState(null, "", url.href);' in source
+    assert "window.location.replace(url.href);" in source
     assert "refreshDirectActionTable(button);" in source
     assert "showTableActionError(button, boundedActionMessage(error" in source
     assert 'iconButton(labels.save, "device-floppy")' in source

@@ -533,6 +533,21 @@ def _register_protected_post_routes(
             status = (
                 400
                 if code in {"invalid_input", "input_not_saved"}
+                else 409
+                if code in {"ownership_unconfirmed", "child_run_active"}
+                else 403
+                if code == "idor_result_refused"
+                or code.startswith("idor_result_")
+                and code
+                not in {
+                    "idor_result_expired",
+                    "idor_result_unavailable",
+                    "idor_result_outcome_unavailable",
+                }
+                else 409
+                if code in {"idor_result_expired", "idor_result_unavailable"}
+                else 503
+                if code in {"delete_retry_required", "idor_result_outcome_unavailable"}
                 else 501
                 if code == "unavailable"
                 else 502
@@ -676,13 +691,17 @@ def _register_protected_post_routes(
                 return error_response
             session = require_session(request)
             actor_msg = {"user_id": session.user_id, "role": session.role.value}
-            return await _call_adapter_safe(
+            response = await _call_adapter_safe(
                 adapter.execute_action,
                 action_id,
                 action_payload,
                 actor_msg,
                 read_only=False,
             )
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            return response
 
 
 def _check_route_collision(app: FastAPI, mount_path: str) -> None:

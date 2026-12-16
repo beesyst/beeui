@@ -223,7 +223,6 @@ Run checks required by:
 As applicable, verify:
 
 - targeted regressions;
-- the full test suite;
 - expected repository entrypoints;
 - affected HTML and JSON routes;
 - route-prefix and embedded-mount behavior;
@@ -235,6 +234,8 @@ As applicable, verify:
 - dependency and version scope;
 - security checks required by the changed boundary;
 - `git diff --check`.
+
+Select FAST during correction cycles and RELEASE for final integrated readiness according to the canonical policy in `AGENTS.md`. Preserve the security checks required by the changed boundary in either stage.
 
 Prefer existing test files and helpers.
 

@@ -65,6 +65,11 @@ def test_canvas_workspace_validates_panels_and_resolves_nested_read_links() -> N
         "composer": {
             "action_id": "ask",
             "label": "Send",
+            "hint_state": "empty",
+            "hints": [
+                {"kind": "chat", "label": "Начать", "message": "Что исследовать?"},
+                {"kind": "panel", "label": "Сеть", "panel": "network"},
+            ],
             "navigate": {"href": "/workspace", "param": "case_id", "result_key": "id"},
         },
         "refresh": {"href": "/api/status"},
@@ -90,6 +95,29 @@ def test_canvas_workspace_validates_panels_and_resolves_nested_read_links() -> N
     nested_chat = blocks[0]["chat"]
     assert nested_chat["new_href"] == "/embedded/workspace"
     assert nested_chat["composer"]["navigate"]["href"] == "/embedded/workspace"
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+    env = Environment(
+        loader=FileSystemLoader("src/beeui_module/web/templates"),
+        autoescape=select_autoescape(),
+    )
+    canvas_html = env.get_template("components/layout/canvas_workspace.html").render(
+        block=blocks[0], locale="ru", workspace_full_bleed=False
+    )
+    assert canvas_html.count("data-canvas-chat-dock") == 1
+    assert "ti-layout-sidebar-left-expand" in canvas_html
+    assert "Новый чат — скоро" in canvas_html
+    assert "data-canvas-chat-waiting" in canvas_html
+    assert "data-canvas-chat-hints" in canvas_html
+    assert "data-canvas-chat-hints-toggle" not in canvas_html
+    assert "data-hints-expanded" not in canvas_html
+    hints = canvas_html.split('data-canvas-chat-hints', 1)[1].split("</div>", 1)[0]
+    assert 'data-workspace-tool="network" data-workspace-open' in hints
+    assert canvas_html.count("data-canvas-chat-hint=") == 1
+    assert "data-chat-composer-hint" in canvas_html
+    assert canvas_html.index("data-canvas-chat-hints") < canvas_html.index(
+        "data-chat-composer"
+    )
     assert nested_chat["refresh"]["href"] == "/embedded/api/status"
     for invalid in (
         workspace | {"chat": {"type": "state_grid"}},
@@ -5923,6 +5951,25 @@ def test_chat_workspace_normalization_and_prefixed_links():
     assert block["new_href"] == "/embed/conversations"
 
 
+def test_chat_workspace_preserves_only_the_allowlisted_one_time_result_action():
+    payload = _chat_payload()
+    payload["messages"][0]["actions"] = [
+        {
+            "action_id": "beescan_idor_result_reveal",
+            "result_field": "api_key",
+            "canvas_safe": True,
+            "label": "Reveal once",
+            "disabled": False,
+        }
+    ]
+    block = render_layout([payload])[0]
+    assert block["messages"][0]["actions"][0]["result_field"] == "api_key"
+    assert block["messages"][0]["actions"][0]["canvas_safe"] is True
+
+    payload["messages"][0]["actions"][0]["result_field"] = "password"
+    assert render_layout([payload])[0]["type"] == "degraded"
+
+
 def test_chat_workspace_malformed_contract_fails_closed():
     from copy import deepcopy
 
@@ -6099,6 +6146,9 @@ def test_compact_workspace_target_radio_and_disabled_menu():
     assert "ti-target" in html and "ti-arrow-up" in html and "ti-dots" in html
     assert 'data-bs-target="#conversation-settings"' not in html
     assert 'data-bs-target="#conversation-history"' in html
+    assert "data-canvas-chat-dock" not in html
+    assert "data-canvas-chat-waiting" not in html
+    assert "data-canvas-chat-hints" not in html
     for change in (
         {"variant": "other"},
         {"menu": {"label": "More", "items": ["x"] * 7}},

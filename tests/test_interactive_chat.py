@@ -240,6 +240,7 @@ def test_pending_message_reflects_normal_text_immediately():
     )
     assert '? (labels.pending || "Pending")' in javascript
     assert ": sentMessage;" in javascript
+    assert "sendStatus.textContent =" in javascript
 
 
 def test_pending_message_hides_possible_secrets():
@@ -248,7 +249,9 @@ def test_pending_message_hides_possible_secrets():
     )
 
     assert "function mayCarrySecret(value)" in javascript
-    assert "credentials?|login|password|пароль|cookie|bearer" in javascript
+    assert "login|session" not in javascript
+    assert "Bearer\\s+" in javascript
+    assert "api[_ -]?key" in javascript
 
 
 def test_terminal_canvas_controls_restore_chat_submit_after_sync_failure():
@@ -258,8 +261,67 @@ def test_terminal_canvas_controls_restore_chat_submit_after_sync_failure():
 
     assert "finally {\n              syncingControls = false;" in javascript
     assert (
-        "if (!disposed && workspace.isConnected) submit.disabled = composer.disabled;"
+        "if (!disposed && workspace.isConnected) setSubmitDisabled(false);"
         in javascript
+    )
+    assert "readError.status === 409" in javascript
+    assert 'response.status === 409 ? "revision_conflict" : null' not in javascript
+    assert "if (controlError && controlError.code) {" in javascript
+    assert (
+        'stateConflict = ["revision_conflict", "case_conflict", "case_updating"].includes(error.code);'
+        in javascript
+    )
+
+
+def test_canvas_read_recovery_is_bounded_and_independent_of_run_polling():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    retry = javascript.split(
+        "function offerReadRetry(error, retryRead, retryMessage)", 1
+    )[1].split("function setCanvasWaiting", 1)[0]
+    sync = javascript.split("async function syncCanvasControls(caseId)", 1)[1].split(
+        "function setPolling", 1
+    )[0]
+
+    assert "if (retryRead) await retryRead();" in retry
+    assert (
+        "else if (canvasChat && composer.args.case_id) await syncCanvasControls"
+        in retry
+    )
+    assert "!refresh" not in retry
+    assert "var delays = [100, 250, 500, 1000, 1500];" in sync
+    assert (
+        'fetch(projectionUrl, { credentials: "same-origin", cache: "no-store", redirect: "error" })'
+        in sync
+    )
+    assert 'stale.code = "stale_canvas_controls";' in sync
+    assert "readError.status === 409" in sync
+    assert "renderMessages(" in sync and "renderMessagePagination(" in sync
+    assert 'notice.dataset.canvasSyncError === "true"' in sync
+
+
+def test_post_success_and_unknown_outcome_use_read_only_case_reconciliation():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    chat = javascript.split("var actionRequest = Promise.resolve();", 1)[1].split(
+        "workspace.beeuiChatCleanup", 1
+    )[0]
+
+    assert "await syncCanvasControls(currentCaseId);" in chat
+    assert "var reconciled = await syncCanvasControls(currentCaseId);" in chat
+    assert (
+        'requestBoundedAction("execute", { action_id: actionId, payload: payload }'
+        in chat
+    )
+    assert (
+        "offerReadRetry(readError, function () { return syncCanvasControls(currentCaseId); });"
+        in chat
+    )
+    assert (
+        "The message was saved. Case state was refreshed; the action was not sent again."
+        in chat
     )
 
 
@@ -527,6 +589,8 @@ def test_optional_conversation_presentation_context_links_and_dropdown():
     assert 'role="menuitemradio"' in html and 'data-chat-select="mode"' in html
     assert '<select id="chat-mode"' not in html
     assert 'href="/embed/cases?id=child"' in html
+    assert block["composer"]["action_id"] == "ask"
+    assert "data-chat-secondary-submit" not in html
     assert "data-chat-focus-primary" not in html
     context_items = source["context"]["sections"][0]["items"]
     context_items.append(
@@ -573,6 +637,7 @@ def test_optional_conversation_presentation_context_links_and_dropdown():
         ("message_style", "javascript"),
         ("errors", {"invalid": "x" * 513}),
         ("errors", {"../escape": "unsafe"}),
+        ("errors", {f"safe_error_{index}": "safe" for index in range(18)}),
     ],
 )
 def test_rejects_unbounded_optional_presentation(key, value):
@@ -582,8 +647,21 @@ def test_rejects_unbounded_optional_presentation(key, value):
         render_chat_workspace(source, "col-12")
 
 
+def test_workspace_errors_accept_the_complete_bounded_beescan_catalog():
+    source = payload()
+    source["errors"] = {f"safe_error_{index}": "safe" for index in range(17)}
+
+    assert len(render_chat_workspace(source, "col-12")["errors"]) == 17
+
+
 def test_message_actions_details_and_navigation_render_safely():
     source = payload()
+    source["message_pagination"] = {
+        "label": "Message history",
+        "load_label": "Load earlier messages",
+        "status": "Page 3 of 4",
+        "links": [{"label": "Earlier", "href": "/cases?message_page=1"}],
+    }
     source["messages"] = [
         {
             "id": "milestone",
@@ -591,7 +669,7 @@ def test_message_actions_details_and_navigation_render_safely():
             "text": "Observed result",
             "details": "<script>private()</script>",
             "details_label": "Details",
-            "links": [{"label": "Earlier", "href": "/cases?message_page=0"}],
+            "links": [{"label": "Source", "href": "/cases?message_page=0"}],
             "actions": [
                 {
                     "action_id": "investigate",
@@ -624,9 +702,55 @@ def test_message_actions_details_and_navigation_render_safely():
     assert "<script>private()</script>" not in html
     assert "&lt;script&gt;private()&lt;/script&gt;" in html
     assert 'href="/embed/cases?message_page=0"' in html
+    assert "data-chat-history-pagination" in html
+    assert "data-chat-history-load hidden" in html
+    assert "Page 3 of 4" not in html
+    assert "Earlier" not in html
     source["messages"][0]["actions"].append(source["messages"][0]["actions"][0])
     with pytest.raises(ValueError):
         render_chat_workspace(source, "col-12")
+
+
+def test_history_navigation_supports_explicit_pages_and_scroll_loading():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    template = Path(
+        "src/beeui_module/web/templates/components/layout/chat_workspace.html"
+    ).read_text(encoding="utf-8")
+
+    assert 'button.setAttribute("data-chat-history-load", "");' in javascript
+    assert (
+        'nav.hidden = !earlier || workspace.dataset.chatHistoryLoadFailed !== "true";'
+        in javascript
+    )
+    assert "loadHistory(true)" in javascript
+    assert "loadHistory(false)" in javascript
+    assert 'older === true || older === "restore"' in javascript
+    assert "data-chat-pagination=" in template
+    restore_call = javascript.index('loadAdjacentHistory("restore")')
+    poll_start = javascript.index("async function poll(generation)")
+    assert restore_call < poll_start
+    assert "initialMessageCount <= 16" in javascript
+    assert "data.message_count <= 16" not in javascript
+    assert 'workspace.dataset.chatHistoryAutoRestored !== "true"' not in javascript
+    assert 'allowAdjacentHistory !== "page"' in javascript
+    assert (
+        'currentUrl.searchParams.get("message_page") !== requestedMessagePage'
+        in javascript
+    )
+    assert "pageTabRevision !== pageTabState.version" in javascript
+    assert "if (!isCurrentPageContext(pageContext))" in javascript
+    assert "schedulePoll(generation);" in javascript
+    assert "return prepend ? merged.slice(0, 100) : merged.slice(-100);" in javascript
+
+
+def test_terminal_controls_stop_canvas_waiting_animation():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'else setCanvasWaiting("");' in javascript
 
 
 @pytest.mark.parametrize(

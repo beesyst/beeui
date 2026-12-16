@@ -10,7 +10,36 @@ _TIMESTAMP = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
 )
-_KINDS = {"group", "execution", "action", "observation", "finding", "evidence"}
+_KINDS = {
+    "group",
+    "execution",
+    "action",
+    "observation",
+    "finding",
+    "evidence",
+    "entity",
+}
+_ENTITY_TYPES = {
+    "domain",
+    "host",
+    "service",
+    "resource",
+    "account",
+    "profile",
+    "finding",
+}
+_RELATIONS = {
+    "service",
+    "links_to",
+    "authentication",
+    "resource",
+    "comment",
+    "metadata",
+    "form",
+    "robots",
+    "sitemap",
+    "supports",
+}
 _STATES = {"ready", "incomplete", "unavailable"}
 _LEVELS = {"INFO": "blue", "WARNING": "yellow", "ERROR": "red"}
 
@@ -58,16 +87,36 @@ def _graph(section):
     ):
         raise ValueError
     nodes = {}
-    for node in _rows(section.get("nodes", []), 150):
+    for node in _rows(section.get("nodes", []), 25):
         identity = _id(node.get("id"))
         kind = node.get("kind")
         if identity in nodes or type(kind) is not str or kind not in _KINDS:
+            raise ValueError
+        entity_type = node.get("entity_type")
+        evidence_count = node.get("evidence_count")
+        evidence_count_truncated = node.get("evidence_count_truncated", False)
+        if kind == "entity":
+            if (
+                type(entity_type) is not str
+                or entity_type not in _ENTITY_TYPES
+                or type(evidence_count) is not int
+                or not 1 <= evidence_count <= 128
+                or type(evidence_count_truncated) is not bool
+            ):
+                raise ValueError
+        elif (
+            entity_type is not None
+            or evidence_count is not None
+            or evidence_count_truncated is not False
+        ):
             raise ValueError
         href = _href(node.get("href"))
         inspector_href = _href(node.get("inspector_href"))
         inspector_id = node.get("inspector_id")
         if inspector_href is not None:
-            if kind != "execution":
+            if kind != "execution" and not (
+                kind == "entity" and entity_type == "finding"
+            ):
                 raise ValueError
             inspector_id = _id(inspector_id)
         elif inspector_id is not None:
@@ -76,11 +125,22 @@ def _graph(section):
             "id": identity,
             "kind": kind,
             "label": _text(node.get("label"), 160),
+            **(
+                {"entity_type": entity_type, "evidence_count": evidence_count}
+                | {"evidence_count_truncated": evidence_count_truncated}
+                if kind == "entity"
+                else {}
+            ),
             **{
                 field: _text(node[field], 80)
                 for field in ("status", "outcome")
                 if node.get(field) is not None
             },
+            **(
+                {"provenance_note": _text(node.get("provenance_note"), 180)}
+                if node.get("provenance_note") is not None
+                else {}
+            ),
             "href": href,
             "inspector_href": inspector_href,
             "inspector_id": inspector_id,
@@ -100,6 +160,11 @@ def _graph(section):
             or identity in nodes
             or source not in nodes
             or target not in nodes
+            or edge.get("relation") is not None
+            and (
+                type(edge.get("relation")) is not str
+                or edge["relation"] not in _RELATIONS
+            )
         ):
             raise ValueError
         edges[identity] = {
@@ -107,12 +172,50 @@ def _graph(section):
             "source": source,
             "target": target,
             "label": _text(edge.get("label"), 128),
+            **(
+                {"relation": edge["relation"]}
+                if edge.get("relation") is not None
+                else {}
+            ),
+            **({"secondary": True} if edge.get("secondary") is True else {}),
         }
-    return {
+    result = {
         "nodes": list(nodes.values()),
         "edges": list(edges.values()),
         **({"canvas_key": canvas_key} if canvas_key is not None else {}),
     }
+    counts = section.get("counts")
+    if counts is not None:
+        fields = (
+            "node_count",
+            "visible_node_count",
+            "resource_observation_count",
+            "resource_group_count",
+            "visible_resource_count",
+            "static_resource_count",
+            "grouped_resource_count",
+            "hidden_resource_count",
+            "finding_count",
+            "visible_finding_count",
+            "observation_count",
+        )
+        if (
+            type(counts) is not dict
+            or any(
+                type(counts.get(field)) is not int or counts[field] < 0
+                for field in fields
+            )
+            or counts["visible_node_count"] != len(nodes)
+            or counts["node_count"] < counts["visible_node_count"]
+            or counts["visible_resource_count"] > counts["resource_group_count"]
+            or counts["visible_finding_count"] > counts["finding_count"]
+        ):
+            raise ValueError
+        result["counts"] = {
+            **{field: counts[field] for field in fields},
+            "resource_href": _href(counts.get("resource_href")),
+        }
+    return result
 
 
 def _logs(section):

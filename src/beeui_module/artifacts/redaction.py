@@ -25,6 +25,24 @@ _REDACT_KEYS = frozenset(
 _REDACTED_PLACEHOLDER = "*** REDACTED ***"
 
 
+class OneTimeDisplay:
+    __slots__ = ("_value",)
+
+    def __init__(self, value: str) -> None:
+        if not isinstance(value, str) or not value or len(value) > 4096:
+            raise ValueError("Invalid one-time display value")
+        object.__setattr__(self, "_value", value)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("One-time display values are immutable")
+
+    def __repr__(self) -> str:
+        return "OneTimeDisplay(<redacted>)"
+
+    def reveal_for_response(self) -> str:
+        return self._value
+
+
 def _should_redact(key: str) -> bool:
     lowered = key.lower().replace("-", "_")
     return lowered in _REDACT_KEYS or any(
@@ -33,10 +51,12 @@ def _should_redact(key: str) -> bool:
 
 
 def redact_value(value: Any) -> Any:
+    if isinstance(value, OneTimeDisplay):
+        return value.reveal_for_response()
     if isinstance(value, dict):
         result: dict[str, Any] = {}
         for k, v in value.items():
-            if _should_redact(str(k)):
+            if _should_redact(str(k)) and not isinstance(v, OneTimeDisplay):
                 result[k] = _REDACTED_PLACEHOLDER
             else:
                 result[k] = redact_value(v)
