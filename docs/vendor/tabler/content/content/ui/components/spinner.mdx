@@ -1,10 +1,11 @@
 ---
 title: Spinner
-summary: A spinner is used to show the loading state of a component or page. It provides feedback for an action that takes longer to complete.
+icon: loader
+summary: A spinner shows the loading state of a component or page. It shows that an action is still running.
 description: Show loading states with spinners. Choose between border and growing styles, change colors and sizes, or place them in buttons.
 related: [/ui/components/progress, /ui/components/placeholder]
 source: core/scss/ui/_loaders.scss
-css-vars: spinner
+css-vars: [spinner, loader]
 classnames:
   component:
     - class: spinner-border
@@ -19,6 +20,11 @@ classnames:
       desc: Small ring
     - class: spinner-grow-sm
       desc: Small dot
+  loader:
+    - class: loader
+      desc: Thin ring sized by --tblr-loader-size, in the blue color by default
+    - class: dimmer
+      desc: Wrapper that dims its dimmer-content and shows the loader while active
 ---
 import Example from '@components/Example.astro';
 
@@ -67,7 +73,7 @@ The growing spinner pulses instead of rotating.
 <div class="spinner-grow" role="status"></div>
 </Example>
 
-It takes the same `text-*` color classes.
+The growing spinner takes the same `text-*` color classes.
 
 <Example centered>
 <div class="spinner-grow text-blue" role="status"></div>
@@ -115,9 +121,29 @@ Animated dots also fit inside a button while its action runs.
 </div>
 </Example>
 
+## Loader
+
+The `loader` is a thin ring that spins on its own. Change its size and color with the `--tblr-loader-size` and `--tblr-loader-color` variables.
+
+<Example centered>
+<div class="loader"></div>
+<div class="loader" style="--tblr-loader-size: 1.5rem; --tblr-loader-color: var(--tblr-red)"></div>
+</Example>
+
+Put it in a `dimmer` to cover content that is loading. The loader shows and the content fades while the wrapper has the `active` class.
+
+<Example>
+<div class="dimmer active">
+  <div class="loader"></div>
+  <div class="dimmer-content">
+    <p>Content that is loading. It gets a lower opacity and no pointer events while the dimmer is active.</p>
+  </div>
+</div>
+</Example>
+
 ## Accessibility
 
 - A spinner on its own says nothing. Add `role="status"` and a `visually-hidden` label such as "Loading", so the wait is announced.
 - Put the spinner where the content will appear, and set `aria-busy="true"` on that container while it loads.
-- Do not use a spinner for something that takes under a second. It flashes, which is more distracting than no feedback at all.
-- For a wait with a known length use a [progress bar](/ui/components/progress) instead - it tells users how much is left.
+- Don't use a spinner for something that takes under a second. It flashes, which is more distracting than no feedback at all.
+- For a wait with a known length use a [progress bar](/ui/components/progress) instead. It tells users how much is left.

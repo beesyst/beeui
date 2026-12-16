@@ -1,5 +1,6 @@
 ---
 title: CSS variables
+icon: variable
 seoTitle: Form CSS variables
 order: 11
 summary: Every form control reads its size, colors and states from CSS variables, so you can restyle inputs, selects, checks and switches at runtime without recompiling Sass.
@@ -13,15 +14,17 @@ import Example from '@components/Example.astro';
 
 Form controls are built on three layers of custom properties. Each layer reads the one above it, so you can change a single value or a single control.
 
-1. **The control scale on `:root`.** `--tblr-btn-input-*` holds the padding, font size, line height, radius and minimum height of a control, with a `-sm-*`, `-lg-*` and `-xl-*` set for each size. `--tblr-control-checked-bg` and its siblings hold the state colors that checks, radios and switches share.
-2. **Component tokens on the control.** `.form-control` and `.form-select` carry `--tblr-control-*`, `.input-group` carries `--tblr-input-group-addon-*`, `.form-floating` carries `--tblr-form-floating-*`, and so on. By default each token points at the scale.
-3. **The declarations.** Every `padding`, `color` or `border` in the stylesheet reads a token, never a fixed value.
+1. The control scale sits on `:root`. `--tblr-btn-input-*` holds the padding, font size, line height, radius and minimum height of a control, with a `-sm-*`, `-lg-*` and `-xl-*` set for each size. `--tblr-control-checked-bg` and its siblings hold the state colors that checks, radios and switches share.
+2. Component tokens sit on the control. `.form-control` and `.form-select` carry `--tblr-control-*`, `.input-group` carries `--tblr-input-group-addon-*`, `.form-floating` carries `--tblr-form-floating-*`, and so on. By default each token points at the scale.
+3. The declarations come last. Every `padding`, `color` or `border` in the stylesheet reads a token, never a fixed value.
 
 The names follow Bootstrap 6, so a project that moves to a future major keeps its overrides.
 
 Sass still works. A `$input-*`, `$form-select-*` or `$form-check-*` variable that you set in Sass is compiled into the token as a fixed value. That control then ignores the scale on `:root`, as it did before the tokens existed.
 
 ## Usage
+
+Override the tokens at the level you need: the scale on `:root` for every control, a component token for one control, or a new set of values for a custom size.
 
 ### Change every control at once
 
@@ -90,6 +93,8 @@ The checked and disabled colors of every check control come from `:root`.
 
 ## Reference
 
+The tables below list each CSS variable with its default value, grouped by where it is set: on `:root` or on a control.
+
 ### Control scale on `:root`
 
 | Variable | Default |
@@ -111,7 +116,7 @@ The same set exists per size as `--tblr-btn-input-sm-*`, `--tblr-btn-input-lg-*`
 | `lg` | `0.6875rem 1.5rem` | `1rem` | `1.5rem` | `var(--tblr-border-radius-lg)` |
 | `xl` | `0.6875rem 1.75rem` | `1.5rem` | `2rem` | `var(--tblr-border-radius)` |
 
-### State colors on `:root`
+### State tokens on `:root`
 
 | Variable | Default | Read by |
 | --- | --- | --- |
@@ -119,6 +124,9 @@ The same set exists per size as `--tblr-btn-input-sm-*`, `--tblr-btn-input-lg-*`
 | `--tblr-control-checked-border-color` | `var(--tblr-border-color-translucent)` | checked checks and radios |
 | `--tblr-control-disabled-bg` | `var(--tblr-bg-forms-disabled)` | disabled switches and OTP slots |
 | `--tblr-control-disabled-opacity` | `0.5` | disabled checks, radios, switches |
+| `--tblr-control-transition-duration` | `0.15s` | check and radio marks, switch track and knob |
+| `--tblr-control-transition-timing` | `ease-in-out` | colors, switch knob, mark fade |
+| `--tblr-control-transition-overshoot` | `cubic-bezier(0.34, 1.56, 0.64, 1)` | check and radio mark scale |
 
 ### Inputs and selects
 
@@ -207,7 +215,7 @@ Set on `.form-range`.
 | `--tblr-range-thumb-border-radius` | `1rem` |
 | `--tblr-range-thumb-box-shadow` | soft black shadow |
 | `--tblr-range-thumb-active-bg` | primary mixed with white |
-| `--tblr-range-thumb-disabled-bg` | `var(--tblr-secondary-color)` |
+| `--tblr-range-thumb-disabled-bg` | body color at 40% on `var(--tblr-bg-surface)` |
 | `--tblr-range-thumb-transition` | background, border, outline and shadow, `0.15s` |
 
 ### Checks and radios
@@ -251,7 +259,7 @@ Set on `.form-switch`. The knob fills the height minus a `0.125rem` gap on every
 
 ## Sass variables
 
-The tokens are seeded from the Sass variables of the same component: `$input-*` for inputs, `$form-select-*` for selects, `$input-group-addon-*`, `$form-floating-*`, `$form-range-*`, `$form-check-*` and `$form-switch-*`. Configure them through `@use` as before. A configured variable becomes a fixed token value, so it no longer follows `--tblr-btn-input-*` at runtime; leave it at its default to keep the runtime link.
+The tokens are seeded from the Sass variables of the same component: `$input-*` for inputs, `$form-select-*` for selects, `$input-group-addon-*`, `$form-floating-*`, `$form-range-*`, `$form-check-*` and `$form-switch-*`. Configure them through `@use` as before. A configured variable becomes a fixed token value, so it no longer follows `--tblr-btn-input-*` at runtime. Leave it at its default to keep the runtime link.
 
 ```scss
 @use '@tabler/core/scss/tabler' with (
