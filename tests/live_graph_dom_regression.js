@@ -6,19 +6,32 @@ const { chromium } = require(playwrightModule);
 const chrome = process.env.BEEAGENT_BROWSER_EXECUTABLE || require("node:child_process").execFileSync("which", ["google-chrome"], { encoding: "utf8" }).trim();
 const cytoscape = path.resolve(__dirname, "../src/beeui_module/web/static/vendor/cytoscape/cytoscape.min.js");
 const research = path.resolve(__dirname, "../src/beeui_module/web/static/js/research.js");
+const tablerCss = path.resolve(__dirname, "../src/beeui_module/web/static/vendor/tabler/css/tabler.min.css");
 const node = (id, kind, label, status = "RUNNING") => ({ id, kind, label, status, position_key: "a".repeat(Math.max(0, 64 - id.length)) + "b".repeat(Math.min(64, id.length)) });
 const projection = (nodes, edges = []) => ({ canvas_key: "case-a", nodes, edges });
 
 async function createGraph(browser, width, height, initialProjection = projection([])) {
   const page = await browser.newPage({ viewport: { width, height } });
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  const categoryTypes = { domains: { types: ["domain", "host"], label: "Domains" }, subdomains: { types: [], label: "Subdomains" }, related_domains: { types: [], label: "Related domains" }, dns: { types: [], label: "DNS" }, certificates: { types: [], label: "Certificates" }, mail: { types: [], label: "Mail" }, profiles: { types: ["account", "profile"], label: "Profiles" }, web_resources: { types: ["service", "resource"], label: "Web resources" } };
+  const categoryMarkup = Object.entries(categoryTypes).map(([key, types]) => {
+    const count = initialProjection.nodes.filter((item) => item.kind === "entity" && types.types.includes(item.entity_type)).length;
+    return `<label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-category="${key}"${count ? " checked" : " disabled"}><span class="form-check-label">${types.label} <span data-graph-category-count="${key}">${count}</span></span></label>`;
+  }).join("");
+  page.on("pageerror", (error) => errors.push(error.stack || error.message));
+  await page.route("http://beeui.test/**", (route) => route.fulfill({
+    status: 200,
+    contentType: "text/html",
+    body: "<!doctype html><html><head></head><body></body></html>"
+  }));
+  await page.goto("http://beeui.test/");
   await page.setContent(`<style>
     * { box-sizing: border-box; }
     html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; font: 14px sans-serif; }
     [data-canvas-workspace] { position: relative; width: 100vw; height: 100vh; }
     [data-graph-canvas] { position: absolute; inset: 0; width: 100%; height: 100%; background: #fafafa; }
-    .beeui-graph-toolbar { position: absolute; z-index: 3; top: 8px; right: 8px; }
+    [data-workspace-graph-navigation] { position: absolute !important; z-index: 4; top: 12px !important; right: 12px !important; left: auto !important; width: 340px !important; max-height: calc(100vh - 72px); overflow: auto; }
+    .beeui-graph-toolbar { position: absolute; z-index: 3; right: 8px; bottom: 8px; }
     [data-canvas-chat] { position: absolute; z-index: 2; bottom: 16px; left: 50%; transform: translateX(-50%); width: min(672px, calc(100% - 32px)); height: 76px; background: white; border: 1px solid #aaa; }
     [data-canvas-chat][data-mode="expanded"] { height: 280px; }
     [data-canvas-chat][data-mode="docked"] { top: 48px; bottom: 16px; left: 16px; transform: none; width: min(400px, calc(50% - 12px)); height: auto; }
@@ -26,13 +39,14 @@ async function createGraph(browser, width, height, initialProjection = projectio
   </style>
   <div data-canvas-workspace><div data-beeui-research data-graph-workspace="case-a" data-canvas-view="true">
     <div data-chat-inspector><h3 data-inspector-title></h3><p data-inspector-context hidden></p><p data-inspector-notice></p></div>
-    <p data-graph-runtime-status hidden></p><input data-graph-search><select data-graph-kind><option value=""></option></select><p data-graph-empty hidden></p>
+    <p data-graph-runtime-status hidden></p><p data-graph-empty hidden></p>
     <details data-graph-list><summary>Nodes</summary><div class="list-group"></div></details>
     <div class="beeui-graph-toolbar" data-graph-controls><button data-graph-zoom="1.2">Zoom in</button><button data-graph-fit>Fit</button><button data-graph-reset>Reset</button><output data-graph-zoom-output></output></div>
-    <div data-graph-filters><input type="checkbox" data-graph-secondary-toggle></div><div data-graph-canvas></div>
-    <script type="application/json" data-graph-data>${JSON.stringify({ nodes: initialProjection.nodes.map((item) => item.id), edges: initialProjection.edges })}</script>
+    <div data-graph-canvas></div>
+    <script type="application/json" data-graph-data>${JSON.stringify({ nodes: initialProjection.nodes, edges: initialProjection.edges })}</script>
   </div><section data-canvas-chat data-mode="expanded"></section>
-  <div data-workspace-graph-navigation><input data-workspace-graph-search><div data-workspace-graph-nodes></div><details><ul></ul></details></div></div>`);
+  <div data-workspace-graph-navigation class="card"><div class="card-header"><h3 class="card-title">Graph tools</h3></div><div class="card-body"><div data-graph-filters class="d-grid gap-2"><input class="form-control form-control-sm" data-workspace-graph-search data-graph-search type="search" aria-label="Search nodes" placeholder="Search nodes"><div><div class="form-label">Entities</div><div class="d-flex flex-wrap gap-2">${categoryMarkup}</div></div><div><div class="form-label">Vulnerabilities</div><div class="d-flex flex-wrap gap-2"><label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-severity="high" checked><span class="form-check-label">High</span></label><label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-severity="medium" checked><span class="form-check-label">Medium</span></label><label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-severity="low" checked><span class="form-check-label">Low</span></label></div></div></div><div data-workspace-graph-nodes class="list-group list-group-flush mt-3"></div><details><ul></ul></details></div></div></div>`);
+  await page.addStyleTag({ path: tablerCss });
   await page.evaluate(() => {
     window.__inspections = [];
     window.beeuiCreateExecutionInspector = function () {
@@ -53,6 +67,27 @@ async function createGraph(browser, width, height, initialProjection = projectio
       getItem: (key) => values.has(key) ? values.get(key) : null,
       setItem: (key, value) => values.set(key, String(value))
     } });
+    window.__filterListenerCounts = new Map();
+    document.querySelectorAll("[data-graph-search], [data-graph-category], [data-graph-severity]").forEach((element) => {
+      const key = element.dataset.graphSearch !== undefined ? "search" :
+        element.dataset.graphCategory !== undefined ? element.dataset.graphCategory : element.dataset.graphSeverity;
+      const add = element.addEventListener.bind(element);
+      const remove = element.removeEventListener.bind(element);
+      element.addEventListener = (type, handler, options) => {
+        if (type === "input" || type === "change") {
+          const current = window.__filterListenerCounts.get(key) || { added: 0, removed: 0 };
+          current.added += 1; window.__filterListenerCounts.set(key, current);
+        }
+        return add(type, handler, options);
+      };
+      element.removeEventListener = (type, handler, options) => {
+        if (type === "input" || type === "change") {
+          const current = window.__filterListenerCounts.get(key) || { added: 0, removed: 0 };
+          current.removed += 1; window.__filterListenerCounts.set(key, current);
+        }
+        return remove(type, handler, options);
+      };
+    });
   });
   await page.addScriptTag({ path: cytoscape });
   await page.evaluate(() => {
@@ -68,7 +103,11 @@ async function createGraph(browser, width, height, initialProjection = projectio
       row.dataset.nodePositionKey = item.position_key;
       row.dataset.nodeKind = item.kind;
       row.dataset.nodeEntityType = item.entity_type || "";
+      row.dataset.nodeSeverity = item.severity || "";
       row.dataset.nodeStatus = item.status || "";
+      row.dataset.nodeResourceState = item.resource_state || "";
+      row.dataset.nodePresentationGroup = item.presentation_group_key || "";
+      row.dataset.nodePresentationLabel = item.presentation_group_label || "";
       const label = document.createElement("span");
       label.dataset.nodeLabel = "";
       label.textContent = item.label;
@@ -83,6 +122,13 @@ async function createGraph(browser, width, height, initialProjection = projectio
         row.append(inspect);
       }
       list.append(row);
+      const navigationRow = document.createElement("button");
+      navigationRow.type = "button";
+      navigationRow.dataset.workspaceNodeSelect = item.id;
+      navigationRow.dataset.nodeEntityType = item.entity_type || "";
+      navigationRow.dataset.nodeSeverity = item.severity || "";
+      navigationRow.textContent = item.label;
+      document.querySelector("[data-workspace-graph-nodes]").append(navigationRow);
     });
   }, initialProjection.nodes);
   await page.addScriptTag({ path: research });
@@ -94,6 +140,7 @@ async function assertFindingInspector(browser) {
   const finding = {
     ...node("entity:finding-controlled", "entity", "Potential IDOR", "candidate"),
     entity_type: "finding",
+    severity: "high",
     evidence_count: 2,
     inspector_id: "execution-run-controlled",
     inspector_href: "/api/beescan/execution?case_id=case-a&run_id=run-controlled&execution_id=execution-run-controlled",
@@ -138,6 +185,75 @@ async function assertFindingInspector(browser) {
   }
 }
 
+async function assertGraphFilters(browser) {
+  const host = { ...node("entity:host-filter", "entity", "fixture.test"), entity_type: "host", evidence_count: 1 };
+  const account = { ...node("entity:account-filter", "entity", "Account"), entity_type: "account", evidence_count: 1 };
+  const findings = ["high", "medium", "low"].map((severity) => ({
+    ...node("entity:finding-" + severity, "entity", "Finding " + severity),
+    entity_type: "finding", severity, evidence_count: 1
+  }));
+  const graph = await createGraph(browser, 1000, 700, projection([host, account, ...findings]));
+  try {
+    const categories = await graph.page.locator("[data-graph-category]").evaluateAll((items) => items.map((item) => item.dataset.graphCategory));
+    if (JSON.stringify(categories) !== JSON.stringify(["domains", "subdomains", "related_domains", "dns", "certificates", "mail", "profiles", "web_resources"]) ||
+        !await graph.page.locator('[data-graph-category="subdomains"]').isDisabled() ||
+        !await graph.page.locator('[data-graph-category="dns"]').isDisabled() ||
+        await graph.page.locator('[data-graph-category="domains"]').evaluate((input) => !input.parentElement.classList.contains("form-check-inline")) ||
+        await graph.page.locator("[data-graph-entity-type], [data-graph-secondary-toggle], details[data-display-settings]").count() !== 0 ||
+        await graph.page.locator("[data-graph-filters]").evaluate((filters) => filters.hidden)) {
+      throw new Error("Tabler entity categories or unsupported zero-count states differ: " + JSON.stringify(categories));
+    }
+    const visibleIds = () => graph.page.evaluate(() => window.__graph.nodes(":visible").map((item) => item.id()).sort());
+    await graph.page.locator('[data-graph-severity="high"]').evaluate((input) => {
+      input.checked = false;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    let visible = await visibleIds();
+    if (!visible.includes(host.id) || !visible.includes(account.id) || visible.includes("entity:finding-high") || visible.length !== 4) {
+      throw new Error("High severity toggle filtered non-findings or kept a high finding: " + JSON.stringify(visible));
+    }
+    await graph.page.locator('[data-graph-category="domains"]').evaluate((input) => {
+      input.checked = false;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    visible = await visibleIds();
+    if (visible.includes(host.id) || !visible.includes(account.id) || visible.includes("entity:finding-high")) {
+      throw new Error("multi-category and independent severity filters do not compose: " + JSON.stringify(visible));
+    }
+    await graph.page.locator('[data-graph-category="domains"]').evaluate((input) => {
+      input.checked = true;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await graph.page.locator('[data-graph-severity="high"]').evaluate((input) => {
+      input.checked = true;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await graph.page.evaluate((value) => document.querySelector("[data-beeui-research]").beeuiUpdateGraph(value), projection([account]));
+    const afterUpdate = await graph.page.evaluate(() => ({
+      domainDisabled: document.querySelector('[data-graph-category="domains"]').disabled,
+      domainCount: document.querySelector('[data-graph-category-count="domains"]').textContent,
+      profileDisabled: document.querySelector('[data-graph-category="profiles"]').disabled,
+      profileCount: document.querySelector('[data-graph-category-count="profiles"]').textContent,
+      ids: window.__graph.nodes(":visible").map((item) => item.id()),
+      navigation: Array.from(document.querySelectorAll("[data-workspace-node-select]")).filter((item) => !item.hidden).map((item) => item.dataset.workspaceNodeSelect)
+    }));
+    if (!afterUpdate.domainDisabled || afterUpdate.domainCount !== "0" || afterUpdate.profileDisabled || afterUpdate.profileCount !== "1" ||
+        JSON.stringify(afterUpdate.ids) !== JSON.stringify(["entity:account-filter"]) ||
+        JSON.stringify(afterUpdate.navigation) !== JSON.stringify(["entity:account-filter"])) {
+      throw new Error("graph update did not refresh evidence-backed category counts or filters: " + JSON.stringify(afterUpdate));
+    }
+    await graph.page.evaluate(() => window.beeuiDestroyResearch(document));
+    const listeners = await graph.page.evaluate(() => Array.from(window.__filterListenerCounts.values()));
+    if (listeners.some((item) => item.added !== item.removed)) {
+      throw new Error("graph filter listeners were not removed on teardown: " + JSON.stringify(listeners));
+    }
+    await graph.page.screenshot({ path: "/tmp/bs22-tabler-graph-tools-20261219.png" });
+    return { categories, multiCategorySelection: true, severityIndependent: true, zeroCountDisabled: true, synchronizedList: true, filterListenersRemoved: true };
+  } finally {
+    await graph.page.close();
+  }
+}
+
 async function assertInitialLiveParity(browser) {
   const nodes = [node("parity-run", "execution", "Run"), node("parity-evidence", "evidence", "Evidence")];
   const edges = [
@@ -152,13 +268,18 @@ async function assertInitialLiveParity(browser) {
     await apply(live.page, expected);
     await apply(live.page, expected);
     const read = (page) => page.evaluate(() => ({
+      allNodeCount: window.__graph.nodes().length,
+      runtimeStatus: document.querySelector("[data-graph-runtime-status]").textContent,
+      initialized: document.querySelector("[data-beeui-research]").dataset.researchInitialized,
+      dataText: document.querySelector("[data-graph-data]").textContent.slice(0, 300),
+      canvasHidden: document.querySelector("[data-graph-canvas]").hidden,
+      controlsHidden: document.querySelector("[data-graph-controls]").hidden,
       nodeIds: window.__graph.nodes().map((item) => item.id()).sort(),
       edgeIds: window.__graph.edges().map((item) => item.id()).sort(),
       visibleEdges: window.__graph.edges().filter((item) => item.style("display") !== "none").map((item) => item.id()).sort(),
       secondaryStyle: window.__graph.getElementById("parity-secondary").style("line-style"),
       secondaryHidden: window.__graph.getElementById("parity-secondary").hidden(),
       secondaryValue: window.__graph.getElementById("parity-secondary").data("secondary"),
-      toggleChecked: document.querySelector("[data-graph-secondary-toggle]").checked,
       primaryStyle: window.__graph.getElementById("parity-primary").style("line-style"),
       positions: window.__graph.nodes().map((item) => item.position()).sort((a, b) => a.x - b.x || a.y - b.y)
     }));
@@ -167,31 +288,15 @@ async function assertInitialLiveParity(browser) {
         JSON.stringify(initialBefore.edgeIds) !== JSON.stringify(liveBefore.edgeIds) ||
         JSON.stringify(initialBefore.visibleEdges) !== JSON.stringify(liveBefore.visibleEdges) ||
         initialBefore.edgeIds.length !== 2 || liveBefore.edgeIds.length !== 2 ||
-        initialBefore.visibleEdges.length !== 1 || liveBefore.visibleEdges.length !== 1 ||
-        initialBefore.visibleEdges[0] !== "parity-primary" || liveBefore.visibleEdges[0] !== "parity-primary" ||
+        initialBefore.visibleEdges.length !== 2 || liveBefore.visibleEdges.length !== 2 ||
+        !initialBefore.visibleEdges.includes("parity-primary") || !liveBefore.visibleEdges.includes("parity-primary") ||
         initialBefore.secondaryStyle !== "dashed" || initialBefore.primaryStyle === "dashed") {
-      throw new Error("initial and live graph IDs/visibility differ: " + JSON.stringify({ initialBefore, liveBefore }));
+      throw new Error("initial and live graph IDs/visibility differ: " + JSON.stringify({ initialBefore, liveBefore, initialErrors: initial.errors, liveErrors: live.errors }));
     }
-    for (const page of [initial.page, live.page]) {
-      await page.locator("[data-graph-secondary-toggle]").evaluate((toggle) => {
-        toggle.checked = true;
-        toggle.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-    }
-    const initialExpanded = await read(initial.page), liveExpanded = await read(live.page);
-    if (initialExpanded.visibleEdges.length !== 2 || liveExpanded.visibleEdges.length !== 2) {
-      throw new Error("secondary relationships did not appear on request");
-    }
-    for (const page of [initial.page, live.page]) {
-      await page.locator("[data-graph-secondary-toggle]").evaluate((toggle) => {
-        toggle.checked = false;
-        toggle.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-      await page.evaluate(() => window.__graph.getElementById("parity-evidence").select());
-    }
+    for (const page of [initial.page, live.page]) await page.evaluate(() => window.__graph.getElementById("parity-evidence").select());
     const initialAfter = await read(initial.page), liveAfter = await read(live.page);
     if (JSON.stringify(initialAfter.visibleEdges) !== JSON.stringify(liveAfter.visibleEdges) ||
-        initialAfter.visibleEdges.length !== 1 ||
+        initialAfter.visibleEdges.length !== 2 ||
         initialAfter.positions.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y) || Math.abs(point.x) > 100000 || Math.abs(point.y) > 100000)) {
       throw new Error("selected secondary relationships or initial placement differ: " + JSON.stringify({ initialAfter, liveAfter }));
     }
@@ -200,6 +305,91 @@ async function assertInitialLiveParity(browser) {
   } finally {
     await initial.page.close();
     await live.page.close();
+  }
+}
+
+async function assertDiscoveredResourceGrouping(browser) {
+  const key = "c".repeat(64);
+  const resources = Array.from({ length: 4 }, (_, index) => ({
+    ...node("resource:" + index, "entity", "/post · ?postId"),
+    entity_type: "resource",
+    evidence_count: 1,
+    resource_state: "discovered-only",
+    presentation_group_key: key,
+    presentation_group_label: "/post"
+  }));
+  const root = node("source:blogs", "entity", "/blogs");
+  root.entity_type = "resource"; root.evidence_count = 1; root.resource_state = "HTTP-observed";
+  const edges = resources.map((item, index) => ({
+    id: "author-edge:" + index, source: root.id, target: item.id,
+    relation: "links_to", label: "Author", secondary: true
+  }));
+  const graph = await createGraph(browser, 1280, 800, projection([root, ...resources], edges));
+  try {
+    await graph.page.locator("[data-canvas-chat]").evaluate((chat) => { chat.hidden = true; });
+    const collapsed = await graph.page.evaluate(() => ({
+      nodeIds: window.__graph.nodes(":visible").map((item) => item.id()).sort(),
+      edgeCount: window.__graph.edges(":visible").length,
+      groupLabel: window.__graph.getElementById("presentation-group:" + "c".repeat(64)).data("label"),
+      groupVisible: window.__graph.getElementById("presentation-group:" + "c".repeat(64)).visible(),
+      groupBox: window.__graph.getElementById("presentation-group:" + "c".repeat(64)).renderedBoundingBox({ includeLabels: true }),
+      headerCount: document.querySelectorAll("[data-graph-presentation-group]").length,
+      viewport: { zoom: window.__graph.zoom(), pan: window.__graph.pan() },
+      listVisible: Array.from(document.querySelectorAll("[data-graph-node]")).filter((row) => !row.hidden).length
+    }));
+    if (collapsed.nodeIds.length !== 2 || collapsed.edgeCount !== 1 ||
+        collapsed.groupLabel !== "Resources /post (4)" || !collapsed.groupVisible ||
+        collapsed.headerCount !== 1 || collapsed.listVisible !== 1 ||
+        collapsed.groupBox.w <= 0 || collapsed.groupBox.h <= 0) {
+      throw new Error("discovered resources did not collapse into a visible unique-resource group: " + JSON.stringify(collapsed));
+    }
+    const collapsedEdgesAfterToggle = await graph.page.evaluate(() => ({
+      visible: window.__graph.edges(":visible").length,
+      hiddenOriginals: Array.from({ length: 4 }, (_, index) =>
+        window.__graph.getElementById("author-edge:" + index).hidden()).every(Boolean)
+    }));
+    if (collapsedEdgesAfterToggle.visible !== 1 || !collapsedEdgesAfterToggle.hiddenOriginals) {
+      throw new Error("secondary relationship grouping exposed collapsed member edges: " + JSON.stringify(collapsedEdgesAfterToggle));
+    }
+    const clickGroupNode = async () => {
+      const point = await graph.page.evaluate(() => {
+        const element = window.__graph.getElementById("presentation-group:" + "c".repeat(64));
+        const position = element.renderedPosition();
+        const bounds = document.querySelector("[data-graph-canvas]").getBoundingClientRect();
+        return { x: bounds.left + position.x, y: bounds.top + position.y };
+      });
+      await graph.page.mouse.click(point.x, point.y);
+    };
+    await clickGroupNode();
+    const expanded = await graph.page.evaluate(() => ({
+      nodeIds: window.__graph.nodes(":visible").map((item) => item.id()).sort(),
+      edgeCount: window.__graph.edges(":visible").length,
+      viewport: { zoom: window.__graph.zoom(), pan: window.__graph.pan() },
+      resourceRows: Array.from(document.querySelectorAll('[data-graph-node="resource:0"], [data-graph-node="resource:1"], [data-graph-node="resource:2"], [data-graph-node="resource:3"]')).filter((row) => !row.hidden).length,
+      collapseLabel: document.querySelector('[data-graph-presentation-group] button').textContent,
+      filterVisible: !document.querySelector("[data-graph-filters]").hidden
+    }));
+    if (expanded.nodeIds.length !== 6 || expanded.edgeCount !== 4 || expanded.resourceRows !== 4 ||
+        expanded.collapseLabel !== "Collapse" || !expanded.filterVisible ||
+        JSON.stringify(collapsed.viewport) !== JSON.stringify(expanded.viewport)) {
+      throw new Error("group expansion lost resources, edges, or viewport: " + JSON.stringify({ collapsed, expanded }));
+    }
+    await graph.page.locator("[data-graph-list]").evaluate((list) => { list.open = true; });
+    await graph.page.locator('[data-graph-node="resource:2"] [data-graph-select]').evaluate((button) => button.click());
+    const selected = await graph.page.evaluate(() => window.__graph.getElementById("resource:2").selected());
+    if (!selected) throw new Error("expanded resource could not be selected from the node list");
+    await clickGroupNode();
+    const returned = await graph.page.evaluate(() => ({
+      nodeCount: window.__graph.nodes(":visible").length,
+      edgeCount: window.__graph.edges(":visible").length,
+      label: window.__graph.getElementById("presentation-group:" + "c".repeat(64)).data("label")
+    }));
+    if (returned.nodeCount !== 2 || returned.edgeCount !== 1 || returned.label !== "Resources /post (4)") {
+      throw new Error("group did not return to its collapsed presentation: " + JSON.stringify(returned));
+    }
+    return { collapsed: collapsed.nodeIds.length, groupedResources: 4, expanded: expanded.nodeIds.length - 1, expandedEdges: expanded.edgeCount, viewportPreserved: true };
+  } finally {
+    await graph.page.close();
   }
 }
 
@@ -430,8 +620,10 @@ async function runViewportChecks(browser, width, height) {
   try {
     const graphParity = await assertInitialLiveParity(browser);
     const findingInspector = await assertFindingInspector(browser);
+    const graphFilters = await assertGraphFilters(browser);
+    const discoveredGrouping = await assertDiscoveredResourceGrouping(browser);
     const desktop = await runViewportChecks(browser, 1440, 900);
     const mobile = await runViewportChecks(browser, 390, 844);
-    console.log(JSON.stringify({ graphParity, findingInspector, desktop, mobile }));
+    console.log(JSON.stringify({ graphParity, findingInspector, graphFilters, discoveredGrouping, desktop, mobile }));
   } finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

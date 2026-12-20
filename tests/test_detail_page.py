@@ -927,6 +927,12 @@ def test_mounted_research_sections_render_graph_and_copy_only_approved_logs():
                                 "source": "run:one",
                                 "target": "execution:one",
                                 "label": "Recorded",
+                                "evidence_refs": [
+                                    "evidence:one",
+                                    "evidence:two",
+                                ],
+                                "evidence_count": 2,
+                                "evidence_count_truncated": False,
                             },
                         ],
                     },
@@ -970,7 +976,9 @@ def test_mounted_research_sections_render_graph_and_copy_only_approved_logs():
     assert f'data-graph-workspace="{"a" * 64}"' in response.text
     assert len(re.findall(r'data-node-position-key="[0-9a-f]{64}"', response.text)) == 4
     assert "data-graph-search" in response.text
-    assert 'value="execution"' in response.text
+    assert 'data-graph-category="domains"' in response.text
+    assert "data-graph-entity-type" not in response.text
+    assert 'value="execution"' not in response.text
     assert 'data-graph-node="execution:two"' in response.text
     assert 'href="/ui/evidence"' in response.text
     assert 'data-node-inspect="/ui/inspect?q=one%3Atwo&amp;lang=ru"' in response.text
@@ -979,6 +987,8 @@ def test_mounted_research_sections_render_graph_and_copy_only_approved_logs():
     assert "data-node-outcome>Результат проверки · &lt;Review&gt;" in response.text
     assert 'data-inspection-id="execution-one"' in response.text
     assert "Связи" in response.text
+    assert "Источники · 2" in response.text
+    assert "evidence:one" in response.text
     assert "&lt;saved&gt;" in response.text
     assert "&lt;host&gt;" in response.text
     assert "&lt;checked&gt;" in response.text
@@ -1065,7 +1075,12 @@ def test_research_sections_reject_unsafe_inconsistent_and_oversized_payloads():
     ]
     for section in invalid:
         assert normalize_sections([section]) == [
-            {"kind": section["kind"], "title": "", "state": "rejected"}
+            {
+                "kind": section["kind"],
+                "title": "",
+                "state": "rejected",
+                "diagnostic_code": "research_section_invalid",
+            }
         ]
     assert normalize_sections([{"kind": []}]) == []
     assert len(normalize_sections([logs] * 10)) == 8
@@ -1073,6 +1088,7 @@ def test_research_sections_reject_unsafe_inconsistent_and_oversized_payloads():
 
     finding = entity | {
         "entity_type": "finding",
+        "severity": "high",
         "inspector_href": "/api/beescan/execution?run=one",
         "inspector_id": "execution-one",
         "provenance_note": "Evidence link to a resource is unconfirmed.",
@@ -1133,6 +1149,7 @@ def test_security_graph_counts_host_service_and_secondary_evidence_edges():
                 "entity_type": "finding",
                 "label": "Candidate",
                 "status": "candidate",
+                "severity": "medium",
                 "evidence_count": 1,
                 "evidence_count_truncated": True,
             },

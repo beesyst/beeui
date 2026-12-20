@@ -1930,6 +1930,11 @@ details > .beeui-inspector-datagrid {
   box-shadow: var(--tblr-shadow-card);
 }
 
+.beeui-canvas-workspace
+  > .beeui-workspace-panels.card:has([data-workspace-graph-navigation]) {
+  max-height: calc(100dvh - 5rem);
+}
+
 .beeui-workspace-panels[hidden] {
   display: none;
 }
@@ -2323,6 +2328,12 @@ details > .beeui-inspector-datagrid {
   .beeui-canvas-workspace
   > .beeui-workspace-panels.card {
   max-height: calc(100dvh - 1.5rem);
+}
+
+.beeui-workspace-full-bleed
+  .beeui-canvas-workspace
+  > .beeui-workspace-panels.card:has([data-workspace-graph-navigation]) {
+  max-height: calc(100dvh - 5rem);
 }
 
 .beeui-workspace-panel-modal .modal-dialog {

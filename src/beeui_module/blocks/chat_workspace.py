@@ -578,6 +578,7 @@ def render_chat_workspace(raw: dict, width_class: str) -> dict:
                 "new",
                 "search",
                 "failed",
+                "read_failed",
                 "pending",
                 "result_failed",
                 "open_full_page",

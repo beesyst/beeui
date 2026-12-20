@@ -1,4 +1,28 @@
 <div class="card" data-workspace-graph-navigation>
   <div class="card-header"><h3 class="card-title">{{ block.section.title }}</h3></div>
-  <div class="card-body"><input class="form-control form-control-sm mb-2" type="search" data-workspace-graph-search placeholder="{{ 'Поиск узлов' if locale == 'ru' else 'Search nodes' }}"><div class="list-group list-group-flush" data-workspace-graph-nodes>{% for node in block.section.nodes %}<button type="button" class="list-group-item list-group-item-action text-start" data-workspace-node-select="{{ node.id }}"><span class="badge bg-secondary-lt me-1">{{ node.kind }}</span>{{ node.label }}</button>{% endfor %}</div><details class="mt-3"><summary>{{ 'Связи' if locale == 'ru' else 'Relationships' }}</summary><ul class="mt-2 mb-0">{% for edge in block.section.edges %}<li>{{ edge.source }} → {{ edge.target }} · {{ edge.label }}</li>{% endfor %}</ul></details></div>
+  <div class="card-body">
+    <div data-graph-filters class="d-grid gap-2 mb-3">
+      <input class="form-control form-control-sm" type="search" data-workspace-graph-search data-graph-search maxlength="160" aria-label="{{ 'Поиск узлов' if locale == 'ru' else 'Search nodes' }}" placeholder="{{ 'Поиск узлов' if locale == 'ru' else 'Search nodes' }}">
+      <div>
+        <div class="form-label">{{ 'Сущности' if locale == 'ru' else 'Entities' }}</div>
+        <div class="d-flex flex-wrap gap-2">
+          {% set entity_categories = [('domains', 'Домены', 'Domains', ['domain', 'host']), ('subdomains', 'Поддомены', 'Subdomains', []), ('related_domains', 'Связанные домены', 'Related domains', []), ('dns', 'DNS', 'DNS', []), ('certificates', 'Сертификаты', 'Certificates', []), ('mail', 'Почта', 'Mail', []), ('profiles', 'Профили', 'Profiles', ['account', 'profile']), ('web_resources', 'Веб-ресурсы', 'Web resources', ['service', 'resource'])] %}
+          {% for key, ru_label, en_label, entity_types in entity_categories %}
+          {% set count = block.section.nodes | selectattr('entity_type', 'in', entity_types) | list | length %}
+          <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-category="{{ key }}"{% if count %} checked{% else %} disabled{% endif %}><span class="form-check-label">{{ ru_label if locale == 'ru' else en_label }} <span class="text-secondary" data-graph-category-count="{{ key }}">{{ count }}</span></span></label>
+          {% endfor %}
+        </div>
+      </div>
+      <div>
+        <div class="form-label">{{ 'Уязвимости' if locale == 'ru' else 'Vulnerabilities' }}</div>
+        <div class="d-flex flex-wrap gap-2">
+          <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-severity="high" checked><span class="form-check-label">High</span></label>
+          <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-severity="medium" checked><span class="form-check-label">Medium</span></label>
+          <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-severity="low" checked><span class="form-check-label">Low</span></label>
+        </div>
+      </div>
+    </div>
+    <div class="list-group list-group-flush" data-workspace-graph-nodes>{% for node in block.section.nodes %}<button type="button" class="list-group-item list-group-item-action text-start" data-workspace-node-select="{{ node.id }}" data-node-kind="{{ node.kind }}"{% if node.entity_type %} data-node-entity-type="{{ node.entity_type }}"{% endif %}{% if node.severity %} data-node-severity="{{ node.severity }}"{% endif %}><span class="badge bg-secondary-lt me-1">{{ node.entity_type or node.kind }}</span>{{ node.label }}</button>{% endfor %}</div>
+    <details class="mt-3"><summary>{{ 'Связи' if locale == 'ru' else 'Relationships' }}</summary><ul class="mt-2 mb-0">{% for edge in block.section.edges %}<li>{{ edge.source }} → {{ edge.target }} · {{ edge.label }}</li>{% endfor %}</ul></details>
+  </div>
 </div>

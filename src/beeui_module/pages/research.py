@@ -93,6 +93,7 @@ def _graph(section):
         if identity in nodes or type(kind) is not str or kind not in _KINDS:
             raise ValueError
         entity_type = node.get("entity_type")
+        severity = node.get("severity")
         evidence_count = node.get("evidence_count")
         evidence_count_truncated = node.get("evidence_count_truncated", False)
         if kind == "entity":
@@ -110,7 +111,34 @@ def _graph(section):
             or evidence_count_truncated is not False
         ):
             raise ValueError
+        if entity_type == "finding":
+            if severity is not None and (
+                type(severity) is not str or severity not in {"high", "medium", "low"}
+            ):
+                raise ValueError
+        elif severity is not None:
+            raise ValueError
         href = _href(node.get("href"))
+        resource_state = node.get("resource_state")
+        presentation_group_key = node.get("presentation_group_key")
+        presentation_group_label = node.get("presentation_group_label")
+        if resource_state is not None and (
+            kind != "entity"
+            or entity_type != "resource"
+            or resource_state
+            not in {"discovered-only", "HTTP-observed", "owner-confirmed"}
+        ):
+            raise ValueError
+        if presentation_group_key is not None and (
+            kind != "entity"
+            or entity_type != "resource"
+            or type(presentation_group_key) is not str
+            or re.fullmatch(r"[0-9a-f]{64}", presentation_group_key) is None
+            or type(presentation_group_label) is not str
+        ):
+            raise ValueError
+        if presentation_group_label is not None and presentation_group_key is None:
+            raise ValueError
         inspector_href = _href(node.get("inspector_href"))
         inspector_id = node.get("inspector_id")
         if inspector_href is not None:
@@ -136,6 +164,18 @@ def _graph(section):
                 for field in ("status", "outcome")
                 if node.get(field) is not None
             },
+            **({"severity": severity} if severity is not None else {}),
+            **(
+                {"resource_state": resource_state} if resource_state is not None else {}
+            ),
+            **(
+                {
+                    "presentation_group_key": presentation_group_key,
+                    "presentation_group_label": _text(presentation_group_label, 120),
+                }
+                if presentation_group_key is not None
+                else {}
+            ),
             **(
                 {"provenance_note": _text(node.get("provenance_note"), 180)}
                 if node.get("provenance_note") is not None
@@ -155,6 +195,30 @@ def _graph(section):
         identity = _id(edge.get("id"))
         source = _id(edge.get("source"))
         target = _id(edge.get("target"))
+        evidence_refs = edge.get("evidence_refs")
+        evidence_count = edge.get("evidence_count")
+        evidence_count_truncated = edge.get("evidence_count_truncated", False)
+        if evidence_refs is not None:
+            if (
+                not isinstance(evidence_refs, list)
+                or len(evidence_refs) > 128
+                or any(type(ref) is not str for ref in evidence_refs)
+                or len(evidence_refs) != len(set(evidence_refs))
+            ):
+                raise ValueError
+            evidence_refs = [_id(ref) for ref in evidence_refs]
+            if (
+                type(evidence_count) is not int
+                or not len(evidence_refs) <= evidence_count <= 128
+                or type(evidence_count_truncated) is not bool
+                or evidence_count_truncated
+                and (evidence_count != 128 or len(evidence_refs) != 128)
+                or not evidence_count_truncated
+                and evidence_count != len(evidence_refs)
+            ):
+                raise ValueError
+        elif evidence_count is not None or evidence_count_truncated is not False:
+            raise ValueError
         if (
             identity in edges
             or identity in nodes
@@ -178,6 +242,15 @@ def _graph(section):
                 else {}
             ),
             **({"secondary": True} if edge.get("secondary") is True else {}),
+            **(
+                {
+                    "evidence_refs": evidence_refs,
+                    "evidence_count": evidence_count,
+                    "evidence_count_truncated": evidence_count_truncated,
+                }
+                if evidence_refs is not None
+                else {}
+            ),
         }
     result = {
         "nodes": list(nodes.values()),
@@ -207,10 +280,13 @@ def _graph(section):
             )
             or counts["visible_node_count"] != len(nodes)
             or counts["node_count"] < counts["visible_node_count"]
-            or counts["visible_resource_count"] > counts["resource_group_count"]
+            or counts["visible_resource_count"]
+            != sum(node.get("entity_type") == "resource" for node in nodes.values())
+            or counts["visible_finding_count"]
+            != sum(node.get("entity_type") == "finding" for node in nodes.values())
             or counts["visible_finding_count"] > counts["finding_count"]
         ):
-            raise ValueError
+            raise ValueError("research_graph_counts_inconsistent")
         result["counts"] = {
             **{field: counts[field] for field in fields},
             "resource_href": _href(counts.get("resource_href")),
@@ -264,5 +340,14 @@ def normalize_research_section(section):
         ):
             raise ValueError
         return {**result, "state": state, **payload}
-    except ValueError:
-        return {**result, "state": "rejected"}
+    except ValueError as error:
+        diagnostic_code = (
+            str(error)
+            if str(error) == "research_graph_counts_inconsistent"
+            else "research_section_invalid"
+        )
+        return {
+            **result,
+            "state": "rejected",
+            "diagnostic_code": diagnostic_code,
+        }

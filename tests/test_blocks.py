@@ -111,7 +111,7 @@ def test_canvas_workspace_validates_panels_and_resolves_nested_read_links() -> N
     assert "data-canvas-chat-hints" in canvas_html
     assert "data-canvas-chat-hints-toggle" not in canvas_html
     assert "data-hints-expanded" not in canvas_html
-    hints = canvas_html.split('data-canvas-chat-hints', 1)[1].split("</div>", 1)[0]
+    hints = canvas_html.split("data-canvas-chat-hints", 1)[1].split("</div>", 1)[0]
     assert 'data-workspace-tool="network" data-workspace-open' in hints
     assert canvas_html.count("data-canvas-chat-hint=") == 1
     assert "data-chat-composer-hint" in canvas_html
@@ -144,6 +144,49 @@ def test_canvas_workspace_validates_panels_and_resolves_nested_read_links() -> N
         },
     ):
         assert render_layout([invalid])[0]["type"] == "degraded"
+
+
+def test_canvas_graph_controls_live_once_in_graph_tools_panel() -> None:
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+    node = {"id": "case-node", "kind": "group", "label": "Case"}
+    graph = {"canvas_key": "a" * 64, "nodes": [node], "edges": []}
+    workspace = {
+        "type": "canvas_workspace",
+        "case_id": "case-1",
+        "active_panel": "graph",
+        "canvas": {"type": "investigation_graph", **graph},
+        "panels": [
+            {
+                "id": "graph",
+                "label": "Инструменты графа",
+                "icon": "report",
+                "children": [{"type": "graph_navigation", "title": "Узлы", **graph}],
+            }
+        ],
+        "case_selector": {"title": "Case", "items": []},
+    }
+    block = render_layout([workspace])[0]
+    env = Environment(
+        loader=FileSystemLoader("src/beeui_module/web/templates"),
+        autoescape=select_autoescape(),
+    )
+    html = env.get_template("components/layout/canvas_workspace.html").render(
+        block=block,
+        locale="ru",
+        workspace_full_bleed=False,
+    )
+    assert html.count("data-graph-search") == 1
+    assert html.count("data-graph-category=") == 8
+    assert "data-graph-kind" not in html
+    assert "data-graph-secondary-toggle" not in html
+    assert "data-graph-entity-type" not in html
+    assert html.count("form-check-inline") == 11
+    assert html.index("data-workspace-graph-navigation") < html.index(
+        "data-graph-search"
+    )
+    header = html.split("data-workspace-case-header", 1)[1].split("</div>", 1)[0]
+    assert "data-graph-search" not in header
 
 
 def test_canvas_transport_has_no_product_specific_actions_or_status_url() -> None:
@@ -5949,6 +5992,21 @@ def test_chat_workspace_normalization_and_prefixed_links():
     assert block["refresh"]["href"] == "/embed/api/progress?id=one"
     assert block["composer"]["navigate"]["href"] == "/embed/conversations"
     assert block["new_href"] == "/embed/conversations"
+
+
+def test_chat_workspace_keeps_case_read_error_separate_from_result_error():
+    payload = _chat_payload()
+    payload["labels"] = {
+        "read_failed": "The saved Case could not be read.",
+        "result_failed": "The result could not be loaded in this window.",
+    }
+
+    block = render_layout([payload])[0]
+
+    assert block["labels"]["read_failed"] == "The saved Case could not be read."
+    assert block["labels"]["result_failed"] == (
+        "The result could not be loaded in this window."
+    )
 
 
 def test_chat_workspace_preserves_only_the_allowlisted_one_time_result_action():

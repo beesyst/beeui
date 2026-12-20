@@ -24,9 +24,11 @@
     return null;
   }
 
-  function setupCanvas(section, graph, rows) {
-    var search = section.querySelector("[data-graph-search]");
-    var kind = section.querySelector("[data-graph-kind]");
+  function setupCanvas(section, graph, rows, beforeFilter, afterFilter) {
+    var scope = section.closest("[data-canvas-workspace]") || section;
+    var search = scope.querySelector("[data-graph-search]");
+    var categoryFilters = Array.from(scope.querySelectorAll("[data-graph-category]"));
+    var severityFilters = Array.from(scope.querySelectorAll("[data-graph-severity]"));
     var empty = section.querySelector("[data-graph-empty]");
     var saved = savedGraphPositions(section);
     graph.nodes().forEach(function (node) {
@@ -46,7 +48,7 @@
     });
     function persistPositions() {
       try {
-        var positions = graph.nodes().map(function (node) {
+        var positions = graph.nodes().filter(function (node) { return !node.data("presentation"); }).map(function (node) {
           var point = node.position();
           return [rows.get(node.id()).dataset.nodePositionKey, [Math.round(point.x), Math.round(point.y)]];
         });
@@ -59,28 +61,61 @@
     persistPositions();
     function filterNodes() {
       var query = search.value.trim().toLocaleLowerCase();
+      var selectedCategories = categoryFilters.filter(function (input) { return input.checked; })
+        .map(function (input) { return input.dataset.graphCategory; });
+      var selectedSeverities = severityFilters.filter(function (input) { return input.checked; })
+        .map(function (input) { return input.dataset.graphSeverity; });
+      function categoryFor(type) {
+        if (type === "domain" || type === "host") return "domains";
+        if (type === "account" || type === "profile") return "profiles";
+        if (type === "service" || type === "resource") return "web_resources";
+        return "";
+      }
+      if (beforeFilter) beforeFilter();
       graph.batch(function () {
         graph.nodes().forEach(function (node) {
+          if (node.data("presentation")) return;
           var row = rows.get(node.id());
-          var visible = (!kind.value || node.data("kind") === kind.value) &&
+          var category = categoryFor(node.data("entityType"));
+          var typeMatches = !category || selectedCategories.includes(category);
+          var severityMatches = node.data("entityType") !== "finding" ||
+            !node.data("severity") || selectedSeverities.includes(node.data("severity"));
+          var visible = typeMatches && severityMatches &&
             row.textContent.toLocaleLowerCase().includes(query);
           row.hidden = !visible;
           if (!visible) node.unselect();
           node.style("display", visible ? "element" : "none");
         });
         graph.edges().forEach(function (edge) {
+          if (edge.data("presentation")) return;
           var visible = !rows.get(edge.source().id()).hidden && !rows.get(edge.target().id()).hidden;
           edge.style("display", visible ? "element" : "none");
         });
+      });
+      scope.querySelectorAll("[data-workspace-node-select]").forEach(function (button) {
+        var entity = button.dataset.nodeEntityType || "";
+        var severity = button.dataset.nodeSeverity || "";
+        var category = categoryFor(entity);
+        var typeMatches = !category || selectedCategories.includes(category);
+        var severityMatches = entity !== "finding" || !severity || selectedSeverities.includes(severity);
+        button.hidden = !typeMatches || !severityMatches ||
+          !button.textContent.toLocaleLowerCase().includes(query);
       });
       var visibleCount = graph.nodes(":visible").length;
       empty.textContent = graph.nodes().length
         ? empty.dataset.filterEmpty
         : empty.textContent;
       empty.hidden = visibleCount !== 0;
+      if (afterFilter) afterFilter();
     }
     search.addEventListener("input", filterNodes);
-    kind.addEventListener("change", filterNodes);
+    categoryFilters.forEach(function (input) { input.addEventListener("change", filterNodes); });
+    severityFilters.forEach(function (input) { input.addEventListener("change", filterNodes); });
+    section.beeuiGraphFilterCleanup = function () {
+      search.removeEventListener("input", filterNodes);
+      categoryFilters.forEach(function (input) { input.removeEventListener("change", filterNodes); });
+      severityFilters.forEach(function (input) { input.removeEventListener("change", filterNodes); });
+    };
     section.querySelector("[data-graph-list]").open = false;
     return filterNodes;
   }
@@ -160,8 +195,13 @@
     }
 
     var controls = section.querySelector("[data-graph-controls]");
-    var filters = section.querySelector("[data-graph-filters]");
+    var filters = (section.closest("[data-canvas-workspace]") || section).querySelector("[data-graph-filters]");
     var graph, themeObserver, chatObserver, resizeObserver, applyFilters;
+    var expandedGroups = new Set();
+    var currentProjection = null;
+    var presentationHidden = new Set();
+    var presentationHiddenEdges = new Set();
+    var presentationElementIds = new Set();
     var userViewport = false;
     var applyingViewport = false;
     var viewportInitialized = false;
@@ -169,9 +209,21 @@
     var chat = workspace && workspace.querySelector("[data-canvas-chat]");
     try {
       var data = JSON.parse(section.querySelector("[data-graph-data]").textContent);
-      var nodes = data.nodes.map(function (id) {
+      currentProjection = data;
+      var nodes = data.nodes.map(function (item) {
+        var id = typeof item === "string" ? item : item.id;
         var row = rows.get(id);
-        return { data: { id: id, label: row.querySelector("[data-node-label]").textContent, kind: row.dataset.nodeKind, entityType: row.dataset.nodeEntityType || "", status: row.dataset.nodeStatus || "" } };
+        return { data: {
+          id: id,
+          label: row.querySelector("[data-node-label]").textContent,
+          kind: row.dataset.nodeKind,
+          entityType: row.dataset.nodeEntityType || "",
+          severity: row.dataset.nodeSeverity || "",
+          status: row.dataset.nodeStatus || "",
+          resourceState: row.dataset.nodeResourceState || "",
+          presentationGroupKey: row.dataset.nodePresentationGroup || "",
+          presentationLabel: row.dataset.nodePresentationLabel || ""
+        } };
       });
       var edges = data.edges.map(function (edge) { return { data: edge }; });
       canvas.hidden = false;
@@ -181,16 +233,9 @@
         boxSelectionEnabled: false, autoungrabify: !section.dataset.graphWorkspace, selectionType: "single",
         layout: { name: "preset", fit: false }
       });
-      var secondaryToggle = section.querySelector("[data-graph-secondary-toggle]");
-      function setSecondaryEdgesVisible() {
-        var visible = secondaryToggle && secondaryToggle.checked;
-        graph.edges().forEach(function (edge) {
-          if (!edge.data("secondary")) return;
-          if (visible) edge.show(); else edge.hide();
-        });
-      }
-      if (secondaryToggle) secondaryToggle.addEventListener("change", setSecondaryEdgesVisible);
-      setSecondaryEdgesVisible();
+      graph.edges().forEach(function (edge) {
+        if (edge.data("secondary") && !presentationHiddenEdges.has(edge.id())) edge.show();
+      });
 
       function applyTheme() {
         var colors = getComputedStyle(canvas);
@@ -209,6 +254,7 @@
           .selector("node[status = 'candidate']").style({ "background-color": "#f59f00", "border-style": "dashed" })
           .selector("node[status = 'verified']").style({ "background-color": "#d63939", "border-color": "#a61e1e", "border-width": 3 })
           .selector("node[status = 'rejected']").style({ "background-color": "#9aa6b2", "border-color": "#667382" })
+          .selector("node[resourceState = 'discovered-only']").style({ "border-style": "dashed" })
           .selector("edge[secondary]").style({ "line-style": "dashed", "line-color": "#7d8ba1", "target-arrow-color": "#7d8ba1", "width": 1.5 })
           .selector("node:selected").style({ "border-color": "#4285d9", "border-width": 4 })
           .selector("edge").style({
@@ -223,13 +269,150 @@
       if (rows.size) {
         graph.layout({ name: "breadthfirst", directed: true, fit: false, padding: 24, spacingFactor: 1.4 }).run();
       }
-      if (section.dataset.graphWorkspace) applyFilters = setupCanvas(section, graph, rows);
+      function clearPresentation() {
+        presentationElementIds.forEach(function (id) {
+          var element = graph.getElementById(id);
+          if (element.length) element.remove();
+        });
+        presentationElementIds.clear();
+        presentationHidden.forEach(function (id) {
+          var node = graph.getElementById(id), row = rows.get(id);
+          if (node.length) node.show();
+          if (row) row.hidden = false;
+        });
+        presentationHidden.clear();
+        presentationHiddenEdges.forEach(function (id) {
+          var edge = graph.getElementById(id);
+          if (edge.length) edge.show();
+        });
+        presentationHiddenEdges.clear();
+        section.querySelectorAll("[data-graph-presentation-group]").forEach(function (row) { row.remove(); });
+      }
+      function applyPresentation(projection) {
+        if (!section.dataset.graphWorkspace || !projection) return;
+        clearPresentation();
+        var search = (workspace || section).querySelector("[data-graph-search]");
+        if (search && search.value.trim()) return;
+        var groups = new Map();
+        projection.nodes.forEach(function (item) {
+          var row = rows.get(item.id);
+          if (!row || row.hidden || item.kind !== "entity" || item.entity_type !== "resource" ||
+              item.resource_state !== "discovered-only" || !item.presentation_group_key) return;
+          if (!groups.has(item.presentation_group_key)) groups.set(item.presentation_group_key, []);
+          groups.get(item.presentation_group_key).push(item);
+        });
+        var memberToGroup = new Map();
+        var collapsed = [];
+        groups.forEach(function (members, key) {
+          if (members.length < 2 || expandedGroups.has(key)) return;
+          var groupId = "presentation-group:" + key;
+          var label = (document.documentElement.lang === "ru" ? "Ресурсы " : "Resources ") +
+            members[0].presentation_group_label + " (" + members.length + ")";
+          collapsed.push({ id: groupId, key: key, label: label, members: members });
+          members.forEach(function (item) { memberToGroup.set(item.id, groupId); });
+        });
+        collapsed.forEach(function (group) {
+          var points = group.members.map(function (item) { return graph.getElementById(item.id).position(); });
+          var position = points.reduce(function (sum, point) {
+            return { x: sum.x + point.x / points.length, y: sum.y + point.y / points.length };
+          }, { x: 0, y: 0 });
+          graph.add({ group: "nodes", data: {
+            id: group.id, label: group.label, kind: "entity", entityType: "resource",
+            resourceState: "discovered-only", presentationGroup: true,
+            presentationGroupKey: group.key, presentation: true
+          }, position: position });
+          presentationElementIds.add(group.id);
+          group.members.forEach(function (item) {
+            graph.getElementById(item.id).hide();
+            rows.get(item.id).hidden = true;
+            presentationHidden.add(item.id);
+          });
+        });
+        groups.forEach(function (members, key) {
+          if (members.length < 2) return;
+          var groupLabelText = (document.documentElement.lang === "ru" ? "Ресурсы " : "Resources ") +
+            members[0].presentation_group_label + " (" + members.length + ")";
+          if (expandedGroups.has(key)) {
+            var memberPoints = members.map(function (item) { return graph.getElementById(item.id).position(); });
+            var groupPosition = memberPoints.reduce(function (sum, point) {
+              return { x: sum.x + point.x / memberPoints.length, y: sum.y + point.y / memberPoints.length };
+            }, { x: 0, y: 0 });
+            groupPosition.x += 120;
+            var groupId = "presentation-group:" + key;
+            graph.add({ group: "nodes", data: {
+              id: groupId, label: groupLabelText, kind: "entity", entityType: "resource",
+              resourceState: "discovered-only", presentationGroup: true,
+              presentationGroupKey: key, presentation: true
+            }, position: groupPosition });
+            presentationElementIds.add(groupId);
+          }
+          var groupRow = document.createElement("div");
+          groupRow.className = "list-group-item d-flex align-items-center gap-2";
+          groupRow.dataset.graphPresentationGroup = key;
+          var groupLabel = document.createElement("span");
+          groupLabel.className = "text-break flex-grow-1";
+          groupLabel.textContent = groupLabelText;
+          var toggle = document.createElement("button");
+          toggle.type = "button"; toggle.className = "btn btn-sm";
+          var isExpanded = expandedGroups.has(key);
+          toggle.textContent = document.documentElement.lang === "ru" ?
+            (isExpanded ? "Свернуть" : "Раскрыть") : (isExpanded ? "Collapse" : "Expand");
+          toggle.setAttribute("aria-label", (document.documentElement.lang === "ru" ?
+            (isExpanded ? "Свернуть группу " : "Раскрыть группу ") :
+            (isExpanded ? "Collapse group " : "Expand group ")) + groupLabelText);
+          toggle.addEventListener("click", function () {
+            if (expandedGroups.has(key)) expandedGroups.delete(key);
+            else expandedGroups.add(key);
+            applyPresentation(currentProjection);
+          });
+          groupRow.append(groupLabel, toggle);
+          rows.get(members[0].id).before(groupRow);
+        });
+        var aggregate = new Map();
+        projection.edges.forEach(function (edge) {
+          var source = memberToGroup.get(edge.source) || edge.source;
+          var target = memberToGroup.get(edge.target) || edge.target;
+          var affected = source !== edge.source || target !== edge.target;
+          if (!affected) return;
+          var original = graph.getElementById(edge.id);
+          if (original.length) {
+            original.hide();
+            presentationHiddenEdges.add(edge.id);
+          }
+          if (source === target) return;
+          var key = [source, target, edge.relation || "", edge.label, edge.secondary === true].join("\u0000");
+          if (!aggregate.has(key)) aggregate.set(key, { source: source, target: target, relation: edge.relation || "", label: edge.label, secondary: edge.secondary === true, count: 0 });
+          aggregate.get(key).count += 1;
+        });
+        Array.from(aggregate.values()).forEach(function (edge, index) {
+          var suffix = String(index).padStart(3, "0");
+          graph.add({ group: "edges", data: {
+            id: "presentation-edge:" + suffix, source: edge.source, target: edge.target,
+            relation: edge.relation, label: edge.label + " · " + edge.count,
+            secondary: edge.secondary, presentation: true
+          } });
+          presentationElementIds.add("presentation-edge:" + suffix);
+        });
+      }
+      if (section.dataset.graphWorkspace) {
+        applyFilters = setupCanvas(section, graph, rows, clearPresentation, function () { applyPresentation(currentProjection); });
+        graph.on("tap", "node", function (event) {
+          var item = event.target;
+          if (!item.data("presentation")) return;
+          var key = item.data("presentationGroupKey");
+          if (expandedGroups.has(key)) expandedGroups.delete(key);
+          else expandedGroups.add(key);
+          applyPresentation(currentProjection);
+        });
+        applyPresentation(currentProjection);
+      }
       themeObserver = new MutationObserver(applyTheme);
       themeObserver.observe(document.documentElement, {
         attributes: true, attributeFilter: ["data-bs-theme"]
       });
       graph.on("select unselect", "node", function (event) {
         var row = rows.get(event.target.id());
+        if (!row) return;
         var selected = event.type === "select";
         row.classList.toggle("active", selected);
         var select = row.querySelector("[data-graph-select]");
@@ -334,7 +517,7 @@
         graph.center(node);
         return true;
       };
-      if (filters && section.dataset.canvasView !== "true") filters.hidden = false;
+      if (filters) filters.hidden = false;
       controls.querySelectorAll("[data-graph-zoom]").forEach(function (button) {
         button.addEventListener("click", function () {
           markUserViewport();
@@ -408,7 +591,10 @@
           var button = document.createElement("button");
           button.type = "button"; button.className = "list-group-item list-group-item-action text-start";
           button.dataset.workspaceNodeSelect = item.id;
-          button.textContent = item.kind + " · " + item.label;
+          button.dataset.nodeKind = item.kind;
+          button.dataset.nodeEntityType = item.entity_type || "";
+          button.dataset.nodeSeverity = item.severity || "";
+          button.textContent = (item.entity_type || item.kind) + " · " + item.label;
           fragment.append(button);
         });
         nodeList.replaceChildren(fragment);
@@ -426,25 +612,51 @@
             !Array.isArray(projection.edges) || projection.edges.length > 300) throw new Error("Invalid graph projection");
         var fingerprint = JSON.stringify(projection);
         if (fingerprint === graphFingerprint) return;
+        clearPresentation();
         var previousNodeIds = new Set(graph.nodes().map(function (node) { return node.id(); }));
         var previousPositions = new Map(graph.nodes().map(function (node) { return [node.id(), node.position()]; }));
         var ids = new Set(), edges = new Set();
+        var graphScope = section.closest("[data-canvas-workspace]") || section;
         var identity = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/;
         projection.nodes.forEach(function (node) {
           if (!node || typeof node.id !== "string" || !identity.test(node.id) || ids.has(node.id) ||
               !["group", "execution", "action", "observation", "finding", "evidence", "entity"].includes(node.kind) ||
               (node.kind === "entity" && (!['domain', 'host', 'service', 'resource', 'account', 'profile', 'finding'].includes(node.entity_type) || !Number.isInteger(node.evidence_count) || node.evidence_count < 1 || node.evidence_count > 128)) ||
+              (node.entity_type === "finding" && node.severity != null && !["high", "medium", "low"].includes(node.severity)) ||
+              (node.entity_type !== "finding" && node.severity != null) ||
               (node.kind !== "entity" && (node.entity_type != null || node.evidence_count != null)) ||
               typeof node.label !== "string" || node.label.length > 160 ||
               (node.status != null && (typeof node.status !== "string" || node.status.length > 80)) ||
               (node.provenance_note != null && (typeof node.provenance_note !== "string" || node.provenance_note.length > 180)) ||
               (node.outcome != null && (typeof node.outcome !== "string" || node.outcome.length > 80)) ||
               typeof node.position_key !== "string" || !/^[0-9a-f]{64}$/.test(node.position_key)) throw new Error("Invalid graph node");
+          if (node.resource_state != null &&
+              (node.kind !== "entity" || node.entity_type !== "resource" ||
+               !["discovered-only", "HTTP-observed", "owner-confirmed"].includes(node.resource_state))) throw new Error("Invalid graph resource state");
+          if (node.presentation_group_key != null &&
+              (node.kind !== "entity" || node.entity_type !== "resource" ||
+               typeof node.presentation_group_key !== "string" || !/^[0-9a-f]{64}$/.test(node.presentation_group_key) ||
+               typeof node.presentation_group_label !== "string" || node.presentation_group_label.length > 120)) throw new Error("Invalid graph presentation group");
+          if (node.presentation_group_label != null && node.presentation_group_key == null) throw new Error("Invalid graph presentation group");
           if (node.inspector_href) {
             var href = new URL(node.inspector_href, location.href);
             if (href.origin !== location.origin || typeof node.inspector_id !== "string" || !identity.test(node.inspector_id)) throw new Error("Invalid graph inspector");
           }
           ids.add(node.id);
+        });
+        var categoryCounts = {
+          domains: projection.nodes.filter(function (item) { return item.kind === "entity" && ["domain", "host"].includes(item.entity_type); }).length,
+          profiles: projection.nodes.filter(function (item) { return item.kind === "entity" && ["account", "profile"].includes(item.entity_type); }).length,
+          web_resources: projection.nodes.filter(function (item) { return item.kind === "entity" && ["service", "resource"].includes(item.entity_type); }).length
+        };
+        graphScope.querySelectorAll("[data-graph-category]").forEach(function (input) {
+          var count = categoryCounts[input.dataset.graphCategory] || 0;
+          var wasDisabled = input.disabled;
+          var countNode = graphScope.querySelector('[data-graph-category-count="' + input.dataset.graphCategory + '"]');
+          if (countNode) countNode.textContent = String(count);
+          input.disabled = count === 0;
+          if (input.disabled) input.checked = false;
+          else if (wasDisabled) input.checked = true;
         });
         projection.edges.forEach(function (edge) {
           if (!edge || typeof edge.id !== "string" || !identity.test(edge.id) || ids.has(edge.id) || edges.has(edge.id) ||
@@ -477,7 +689,11 @@
             }
             row.dataset.nodeKind = item.kind;
             row.dataset.nodeEntityType = item.entity_type || "";
+            row.dataset.nodeSeverity = item.severity || "";
             row.dataset.nodeStatus = item.status || "";
+            row.dataset.nodeResourceState = item.resource_state || "";
+            row.dataset.nodePresentationGroup = item.presentation_group_key || "";
+            row.dataset.nodePresentationLabel = item.presentation_group_label || "";
             row.querySelector("[data-node-label]").textContent = item.label;
             var entityBadge = row.querySelector("[data-node-entity]");
             var evidenceBadge = row.querySelector("[data-node-evidence-count]");
@@ -498,6 +714,19 @@
                 badge.textContent = (field === "status" ? (ru ? "Статус" : "Status") : (ru ? "Результат проверки" : "Verification outcome")) + " · " + item[field];
               } else if (badge) badge.remove();
             });
+            var resourceStateBadge = row.querySelector("[data-node-resource-state-badge]");
+            if (item.resource_state) {
+              if (!resourceStateBadge) {
+                resourceStateBadge = document.createElement("span");
+                resourceStateBadge.className = "badge bg-secondary-lt text-wrap ms-2";
+                resourceStateBadge.dataset.nodeResourceStateBadge = "";
+                row.append(resourceStateBadge);
+              }
+              var stateLabels = document.documentElement.lang === "ru" ?
+                { "discovered-only": "Найдена", "HTTP-observed": "HTTP наблюдался", "owner-confirmed": "Владелец подтверждён" } :
+                { "discovered-only": "Discovered-only", "HTTP-observed": "HTTP-observed", "owner-confirmed": "Owner-confirmed" };
+              resourceStateBadge.textContent = stateLabels[item.resource_state];
+            } else if (resourceStateBadge) resourceStateBadge.remove();
             var provenanceNote = row.querySelector("[data-node-provenance]");
             if (item.provenance_note) {
               if (!provenanceNote) {
@@ -508,15 +737,13 @@
               }
               provenanceNote.textContent = item.provenance_note;
             } else if (provenanceNote) provenanceNote.remove();
-            var kindFilter = section.querySelector("[data-graph-kind]");
-            if (kindFilter && !Array.from(kindFilter.options).some(function (option) { return option.value === item.kind; })) {
-              var option = document.createElement("option"); option.value = item.kind;
-              var names = document.documentElement.lang === "ru" ?
-                { group: "Группа", execution: "Исполнение", action: "Действие", observation: "Наблюдение", finding: "Находка", evidence: "Доказательство", entity: "Сущность" } :
-                { group: "Group", execution: "Execution", action: "Action", observation: "Observation", finding: "Finding", evidence: "Evidence", entity: "Entity" };
-              option.textContent = names[item.kind]; kindFilter.append(option);
-            }
-            node.data({ label: item.label, kind: item.kind, entityType: item.entity_type || "", status: item.status || "" });
+            node.data({
+              label: item.label, kind: item.kind, entityType: item.entity_type || "",
+              severity: item.severity || "",
+              status: item.status || "", resourceState: item.resource_state || "",
+              presentationGroupKey: item.presentation_group_key || "",
+              presentationLabel: item.presentation_group_label || ""
+            });
             var inspectButton = row.querySelector("[data-node-inspect]");
             if (item.inspector_href && inspection) {
               if (!inspectButton) {
@@ -554,8 +781,9 @@
           });
           if (section.beeuiPersistGraphPositions) section.beeuiPersistGraphPositions();
         }
+        currentProjection = projection;
         if (applyFilters) applyFilters();
-        setSecondaryEdgesVisible();
+        if (!applyFilters) applyPresentation(currentProjection);
         syncNavigation(projection);
         graphFingerprint = fingerprint;
         section.beeuiGraphFingerprint = fingerprint;
@@ -575,6 +803,8 @@
         delete section.beeuiGraphFingerprint;
         delete section.beeuiFocusNode;
         delete section.beeuiPersistGraphPositions;
+        if (section.beeuiGraphFilterCleanup) section.beeuiGraphFilterCleanup();
+        delete section.beeuiGraphFilterCleanup;
         if (previousCleanup) previousCleanup();
         themeObserver.disconnect();
         if (resizeObserver) resizeObserver.disconnect();

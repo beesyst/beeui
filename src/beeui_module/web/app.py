@@ -535,6 +535,8 @@ def _register_protected_post_routes(
                 if code in {"invalid_input", "input_not_saved"}
                 else 409
                 if code in {"ownership_unconfirmed", "child_run_active"}
+                else 409
+                if code in {"case_conflict", "revision_conflict", "case_updating"}
                 else 403
                 if code == "idor_result_refused"
                 or code.startswith("idor_result_")

@@ -747,6 +747,55 @@ def test_bounded_action_routes_enforce_transport_boundary() -> None:
     )
 
 
+def test_conversation_conflicts_use_http_conflict_status() -> None:
+    settings = load_settings(settings_path())
+    settings["auth"] = _make_auth_settings(enabled=True)
+    settings["features"]["operator_actions"] = True
+
+    class ConflictAdapter(ProductUiAdapterBase):
+        def __init__(self) -> None:
+            super().__init__(
+                AdapterMetadata(product_id="test", title="Test", version="1.0")
+            )
+
+        def execute_action(
+            self, action_id: str, payload: dict, actor: dict | None = None
+        ) -> AdapterResult | AdapterErrorResult:
+            return error_result("case_conflict", "Case state changed")
+
+        def get_dashboard(self) -> AdapterResult | AdapterErrorResult:
+            return ok_result({})
+
+        def list_runs(self) -> AdapterResult | AdapterErrorResult:
+            return ok_result([])
+
+        def get_run(self, run_id: str) -> AdapterResult | AdapterErrorResult:
+            return ok_result({"id": run_id})
+
+        def list_artifacts(self, run_id: str) -> AdapterResult | AdapterErrorResult:
+            return ok_result([])
+
+        def read_artifact(
+            self, run_id: str, artifact_id: str
+        ) -> AdapterResult | AdapterErrorResult:
+            return ok_result({})
+
+        def get_config_read_model(self) -> AdapterResult | AdapterErrorResult:
+            return ok_result({})
+
+    client = TestClient(create_beeui_app(settings=settings, adapter=ConflictAdapter()))
+    _login(client, token=_TEST_OPERATOR_TOKEN)
+    csrf = client.get("/auth/csrf").json()["data"]["csrf_token"]
+    response = client.post(
+        "/api/actions/execute",
+        json={"action_id": "beescan_send", "payload": {}},
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "case_conflict"
+
+
 @pytest.mark.parametrize(
     ("code", "status"),
     [

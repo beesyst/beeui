@@ -11,7 +11,7 @@
     </div>
     <div class="card-body">
       {% if section.state == 'rejected' %}
-      <p class="mb-0 text-secondary">{{ 'Некорректные данные' if ru else 'Invalid data' }}</p>
+      <p class="mb-0 text-secondary">{{ 'Граф недоступен: данные не прошли проверку.' if ru else 'Graph unavailable: data could not be verified.' }}</p>
       {% elif section.state == 'unavailable' %}
       <p class="mb-0 text-secondary">{{ 'Недоступно' if ru else 'Unavailable' }}</p>
       {% else %}
@@ -26,9 +26,9 @@
         {{ section.counts.visible_node_count }} / {{ section.counts.node_count }} {{ 'узлов на Canvas' if ru else 'Canvas nodes shown' }} ·
         {{ section.counts.visible_finding_count }} / {{ section.counts.finding_count }} {{ 'находок' if ru else 'findings shown' }} ·
         {{ section.counts.visible_resource_count }} / {{ section.counts.resource_group_count }} {{ 'групп ресурсов' if ru else 'resource groups shown' }} ·
-        {{ section.counts.resource_observation_count }} {{ 'точных URL' if ru else 'exact URLs observed' }} ·
+        {{ section.counts.observation_count }} {{ 'уникальных URL в HTTP Evidence' if ru else 'unique URLs referenced by HTTP Evidence' }} ·
         {{ section.counts.static_resource_count }} {{ 'статических ресурсов скрыто' if ru else 'static resources hidden' }} ·
-        {{ section.counts.grouped_resource_count }} {{ 'URL объединено по пути и именам параметров' if ru else 'URLs grouped by path and parameter names' }}
+        {{ section.counts.grouped_resource_count }} {{ 'вариантов URL сведено к одному каноническому ресурсу' if ru else 'URL variants grouped as one canonical resource' }}
         {% if section.counts.resource_href %}<a href="{{ section.counts.resource_href }}">{{ 'Полный список Network' if ru else 'Full Network list' }}</a>{% endif %}
       </p>
       {% endif %}
@@ -40,21 +40,29 @@
       <p class="text-secondary" data-graph-runtime-status role="status" hidden
          data-unavailable="{% if section.nodes %}{{ 'Граф недоступен. Используйте список узлов.' if ru else 'The canvas is unavailable. Use the node list.' }}{% else %}{{ 'Граф недоступен.' if ru else 'The canvas is unavailable.' }}{% endif %}">{{ 'Загрузка графа…' if ru else 'Loading canvas…' }}</p>
       {% endif %}
-      {% if section.canvas_key %}
-      <div data-graph-filters hidden class="d-flex flex-wrap gap-2 mb-2">
+      {% if section.canvas_key and not canvas_view %}
+      <div data-graph-filters class="d-grid gap-2 mb-3">
         {% set search_label = 'Поиск узлов' if ru else 'Search nodes' %}
-        <input class="form-control form-control-sm w-auto" type="search" data-graph-search
+        <input class="form-control form-control-sm" type="search" data-graph-search
                maxlength="160" aria-label="{{ search_label }}" placeholder="{{ search_label }}">
-        <select class="form-select form-select-sm w-auto" data-graph-kind aria-label="{{ 'Тип узла' if ru else 'Node type' }}">
-          <option value="">{{ 'Все типы' if ru else 'All types' }}</option>
-          {% for kind in section.nodes | map(attribute='kind') | unique %}
-          <option value="{{ kind }}">{{ node_kinds[kind] }}</option>
-          {% endfor %}
-        </select>
-        <label class="form-check form-check-inline mb-0" data-graph-secondary-toggle-label>
-          <input class="form-check-input" type="checkbox" data-graph-secondary-toggle>
-          <span class="form-check-label">{{ 'Дополнительные связи' if ru else 'Secondary edges' }}</span>
-        </label>
+        <div>
+          <div class="form-label">{{ 'Сущности' if ru else 'Entities' }}</div>
+          <div class="d-flex flex-wrap gap-2">
+            {% set entity_categories = [('domains', 'Домены', 'Domains', ['domain', 'host']), ('subdomains', 'Поддомены', 'Subdomains', []), ('related_domains', 'Связанные домены', 'Related domains', []), ('dns', 'DNS', 'DNS', []), ('certificates', 'Сертификаты', 'Certificates', []), ('mail', 'Почта', 'Mail', []), ('profiles', 'Профили', 'Profiles', ['account', 'profile']), ('web_resources', 'Веб-ресурсы', 'Web resources', ['service', 'resource'])] %}
+            {% for key, ru_label, en_label, entity_types in entity_categories %}
+            {% set count = section.nodes | selectattr('entity_type', 'in', entity_types) | list | length %}
+            <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-category="{{ key }}"{% if count %} checked{% else %} disabled{% endif %}><span class="form-check-label">{{ ru_label if ru else en_label }} <span class="text-secondary" data-graph-category-count="{{ key }}">{{ count }}</span></span></label>
+            {% endfor %}
+          </div>
+        </div>
+        <div>
+          <div class="form-label">{{ 'Уязвимости' if ru else 'Vulnerabilities' }}</div>
+          <div class="d-flex flex-wrap gap-2">
+            <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-severity="high" checked><span class="form-check-label">High</span></label>
+            <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-severity="medium" checked><span class="form-check-label">Medium</span></label>
+            <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="checkbox" data-graph-severity="low" checked><span class="form-check-label">Low</span></label>
+          </div>
+        </div>
       </div>
       {% endif %}
       {% if canvas_view %}
@@ -74,7 +82,7 @@
       </div>
       {% endif %}
       <div class="beeui-investigation-graph{% if canvas_view %} beeui-pan-zoom-canvas{% else %} border rounded mb-3{% endif %}" data-graph-canvas hidden aria-hidden="true"></div>
-      <script type="application/json" data-graph-data>{{ {'nodes': section.nodes | map(attribute='id') | list, 'edges': section.edges} | tojson }}</script>
+      <script type="application/json" data-graph-data>{{ {'nodes': section.nodes, 'edges': section.edges} | tojson }}</script>
       {% if section.canvas_key %}
       <p class="{{ 'visually-hidden' if workspace_full_bleed else 'text-secondary' }}" data-graph-empty data-filter-empty="{{ 'Узлы не найдены' if ru else 'No matching nodes' }}" role="status" hidden>{{ 'Нет подтверждённых наблюдений; граф появится, когда Evidence будет проверена.' if ru else 'No authenticated observations are available; the graph will appear when evidence is verified.' }}</p>
       <details data-graph-list{% if canvas_view %} hidden{% elif not canvas_view %} open{% endif %}>
@@ -83,12 +91,13 @@
       <div class="list-group" aria-label="{{ 'Узлы' if ru else 'Nodes' }}">
       {% if section.nodes %}
         {% for node in section.nodes %}
-        <div class="list-group-item" data-graph-node="{{ node.id }}" data-node-kind="{{ node.kind }}"{% if node.entity_type %} data-node-entity-type="{{ node.entity_type }}"{% endif %}{% if node.status %} data-node-status="{{ node.status }}"{% endif %}{% if node.position_key %} data-node-position-key="{{ node.position_key }}"{% endif %}>
+        <div class="list-group-item" data-graph-node="{{ node.id }}" data-node-kind="{{ node.kind }}"{% if node.entity_type %} data-node-entity-type="{{ node.entity_type }}"{% endif %}{% if node.severity %} data-node-severity="{{ node.severity }}"{% endif %}{% if node.status %} data-node-status="{{ node.status }}"{% endif %}{% if node.resource_state %} data-node-resource-state="{{ node.resource_state }}"{% endif %}{% if node.presentation_group_key %} data-node-presentation-group="{{ node.presentation_group_key }}" data-node-presentation-label="{{ node.presentation_group_label }}"{% endif %}{% if node.position_key %} data-node-position-key="{{ node.position_key }}"{% endif %}>
           <div class="d-flex flex-wrap align-items-center gap-2">
             <span class="badge bg-secondary-lt">{{ node_kinds[node.kind] }}{% if node.entity_type %} · {{ node.entity_type }}{% endif %}</span>
             {% if node.evidence_count %}<span class="badge bg-secondary-lt">{{ 'Источники' if ru else 'Sources' }} · {{ node.evidence_count }}{% if node.evidence_count_truncated %}+{% endif %}</span>{% endif %}
             <span class="text-break" data-node-label>{{ node.label }}</span>
             {% if node.status %}<span class="badge bg-secondary-lt text-wrap" data-node-status>{{ 'Статус' if ru else 'Status' }} · {{ node.status }}</span>{% endif %}
+            {% if node.resource_state %}<span class="badge bg-secondary-lt text-wrap" data-node-resource-state-badge>{{ {'discovered-only': ('Найдена' if ru else 'Discovered-only'), 'HTTP-observed': ('HTTP наблюдался' if ru else 'HTTP-observed'), 'owner-confirmed': ('Владелец подтверждён' if ru else 'Owner-confirmed')}[node.resource_state] }}</span>{% endif %}
             {% if node.outcome %}<span class="badge bg-secondary-lt text-wrap" data-node-outcome>{{ 'Результат проверки' if ru else 'Verification outcome' }} · {{ node.outcome }}</span>{% endif %}
             <code class="text-break text-secondary">{{ node.id }}</code>
             {% if section.canvas_key %}
@@ -112,7 +121,7 @@
         <summary>{{ 'Связи' if ru else 'Relationships' }}</summary>
         <ul class="mt-2 mb-0">
           {% for edge in section.edges %}
-          <li class="text-break">{{ edge.source }} → {{ edge.target }} · {{ edge.label }}</li>
+          <li class="text-break">{{ edge.source }} → {{ edge.target }} · {{ edge.label }}{% if edge.evidence_count %} · {{ 'Источники' if ru else 'Sources' }} · {{ edge.evidence_count }}{% if edge.evidence_count_truncated %}+{% endif %}{% endif %}</li>
           {% endfor %}
         </ul>
       </details>

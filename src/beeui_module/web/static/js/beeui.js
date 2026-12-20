@@ -1592,11 +1592,43 @@
     var notice = workspace.querySelector("[data-chat-notice]");
     var waiting = workspace.querySelector("[data-canvas-chat-waiting]");
     var manualReadRetries = 0;
+    function reportSubmitBlock(reason, message) {
+      notice.dataset.submitBlockReason = reason;
+      notice.setAttribute("role", "alert");
+      notice.textContent = message;
+      console.info("BeeUI chat submission blocked", reason);
+    }
+    function submitBlockedMessage(reason) {
+      return reason === "composer_disabled"
+        ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+          ? "Сообщения для этого кейса сейчас недоступны. Черновик сохранён."
+          : "Messages are unavailable for this Case. Your draft is preserved.")
+        : reason === "controls_syncing"
+          ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+            ? "Управление кейсом обновляется. Черновик сохранён; повторите отправку после обновления."
+            : "Case controls are updating. Your draft is preserved; retry after they finish.")
+          : (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+            ? "Отправка сейчас недоступна. Черновик сохранён."
+            : "Submission is temporarily unavailable. Your draft is preserved.");
+    }
     function setSubmitDisabled(disabled) {
-      submit.disabled = disabled || composer.disabled;
+      submit.disabled = disabled || composer.disabled || syncingControls;
+    }
+    function beginControlsSync() {
+      controlsSyncCount += 1;
+      syncingControls = true;
+    }
+    function endControlsSync() {
+      controlsSyncCount = Math.max(0, controlsSyncCount - 1);
+      syncingControls = controlsSyncCount > 0;
     }
     function offerReadRetry(error, retryRead, retryMessage) {
-      notice.replaceChildren(document.createTextNode(retryMessage || labels.read_failed || labels.result_failed || "The saved Case could not be read yet. No action was sent."));
+      var readFailure = error && error.code === "case_updating"
+        ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+          ? "Кейс обновляется. Действие не отправлено; повторите только чтение."
+          : "The Case is being updated. No action was sent; retry reading only.")
+        : labels.read_failed || labels.result_failed || "The saved Case could not be read yet. No action was sent.";
+      notice.replaceChildren(document.createTextNode(retryMessage || readFailure));
       notice.dataset.canvasSyncError = "true";
       var retry = document.createElement("button");
       retry.type = "button";
@@ -1648,6 +1680,7 @@
     var controller = new AbortController();
     var timer, attempts = 0, failures = 0, fingerprint = "", disposed = false, terminal = false, pollGeneration = 0;
     var closeContextModal, deferredRefresh, resultOpen = false, syncingControls = false;
+    var controlsSyncCount = 0;
     var inspector = workspace.querySelector("[data-chat-inspector]");
     var inspection = createExecutionInspector(inspector, function (id) {
       focusExecution(workspace, id);
@@ -2108,7 +2141,7 @@
       return url.searchParams.get("run_id") === context.caseId &&
         url.searchParams.get("message_page") === context.messagePage;
     }
-    async function syncCanvasControls(caseId) {
+    async function readCanvasControls(caseId) {
       var pageContext = capturePageContext(caseId);
       var projectionUrl = messageUrl(canvasControlsHref(caseId));
       var start = performance.now();
@@ -2155,7 +2188,8 @@
         throw staleProjection;
       }
       renderCanvasComposer(next);
-      if (Array.isArray(envelope.data.presentation.messages)) {
+      var visiblePage = new URL(window.location.href).searchParams.get("message_page");
+      if (visiblePage === null && Array.isArray(envelope.data.presentation.messages)) {
         renderContext(envelope.data.presentation.context);
         renderMessages(
           envelope.data.presentation.messages,
@@ -2185,6 +2219,16 @@
         performance.measure("beeui.canvas.dom", { start: received, end: performance.now() });
       }
       return envelope;
+    }
+    async function syncCanvasControls(caseId) {
+      beginControlsSync();
+      setSubmitDisabled(true);
+      try {
+        return await readCanvasControls(caseId);
+      } finally {
+        endControlsSync();
+        if (!disposed && workspace.isConnected) setSubmitDisabled(false);
+      }
     }
     function setPolling(next) {
       pollGeneration += 1;
@@ -2363,13 +2407,13 @@
       if (canvasChat && caseId && (action.navigate || sameControlledCase)) {
         var changedCase = action.navigate &&
           action.args[action.navigate.result_key] !== caseId;
-        syncingControls = true; setSubmitDisabled(true);
+        beginControlsSync(); setSubmitDisabled(true);
         return syncCanvasControls(caseId).then(function () {
           if (action.action_id === "beescan_access" &&
               response.data && response.data.continued === true) {
             var settleAccessContinuation = function (attempt) {
               if (disposed || !workspace.isConnected || composer.args.case_id !== caseId) {
-                syncingControls = false;
+                endControlsSync();
                 return;
               }
               setTimeout(function () {
@@ -2379,10 +2423,10 @@
                     return chip.id === "cookie" || chip.id === "bearer";
                   });
                   if (hasSession) {
-                    syncingControls = false;
+                    endControlsSync();
                     setSubmitDisabled(false);
                   } else if (projection.canvas_refresh) {
-                    syncingControls = false;
+                    endControlsSync();
                     setSubmitDisabled(false);
                   } else if (attempt < 19) {
                     settleAccessContinuation(attempt + 1);
@@ -2390,7 +2434,7 @@
                     var unavailable = new Error("Login continuation was not published");
                     unavailable.code = "case_read_unavailable";
                     offerReadRetry(unavailable, function () { return syncCanvasControls(caseId); });
-                    syncingControls = false;
+                    endControlsSync();
                     setSubmitDisabled(false);
                   }
                 }).catch(function () {
@@ -2399,7 +2443,7 @@
                     var unavailable = new Error("Login continuation was not published");
                     unavailable.code = "case_read_unavailable";
                     offerReadRetry(unavailable, function () { return syncCanvasControls(caseId); });
-                    syncingControls = false;
+                    endControlsSync();
                     setSubmitDisabled(false);
                   }
                 });
@@ -2409,12 +2453,14 @@
             return;
           }
           if (changedCase) refreshWorkspace(url, "push");
-          syncingControls = false;
+          endControlsSync();
+          if (!disposed && workspace.isConnected) setSubmitDisabled(false);
         }).catch(function (error) {
           if (!error || error.code !== "stale_canvas_controls") {
             offerReadRetry(error, function () { return syncCanvasControls(caseId); });
           }
-          syncingControls = false;
+          endControlsSync();
+          if (!disposed && workspace.isConnected) setSubmitDisabled(false);
         });
       }
       if (preserveDraft) refreshWorkspace(url, "replace");
@@ -2463,11 +2509,11 @@
             : "The Case changed. The access action was not submitted.";
           return;
         }
-        syncingControls = true;
+        beginControlsSync();
         setSubmitDisabled(true);
         syncCanvasControls(accessCaseId).then(function () {
           var freshAccess = currentControl(action);
-          syncingControls = false;
+          endControlsSync();
           setSubmitDisabled(false);
           if (!freshAccess || freshAccess.disabled) {
             notice.textContent = unavailableAccessMessage(action);
@@ -2475,7 +2521,7 @@
           }
           contextAction(freshAccess, kind, trigger, true);
         }).catch(function () {
-          syncingControls = false;
+          endControlsSync();
           setSubmitDisabled(false);
           notice.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
             ? "Не удалось проверить текущее разрешённое действие. Данные не отправлены."
@@ -2836,6 +2882,8 @@
       };
     }
     function isLatestMessagePage() {
+      var page = new URL(window.location.href).searchParams.get("message_page");
+      historyCursor = page === null ? null : Number(page);
       return historyCursor === null;
     }
     function isLatestMessageRead(viewport) {
@@ -2905,6 +2953,7 @@
     });
     var historyLoading = false;
     var historyLoadRevision = 0;
+    var suppressHistoryScrollLoad = false;
     var historyCursor = new URL(window.location.href).searchParams.get("message_page");
     historyCursor = historyCursor === null ? null : Number(historyCursor);
     function loadAdjacentHistory(older, scrollToEnd) {
@@ -2969,7 +3018,11 @@
           historyCursor = loadedPage === null ? null : Number(loadedPage);
           if (scrollToEnd) {
             var latestScroll = workspace.querySelector(".beeui-chat-messages");
-            if (latestScroll) latestScroll.scrollTop = latestScroll.scrollHeight;
+            if (latestScroll) {
+              suppressHistoryScrollLoad = true;
+              latestScroll.scrollTop = latestScroll.scrollHeight;
+              requestAnimationFrame(function () { suppressHistoryScrollLoad = false; });
+            }
             if (newMessagesButton) newMessagesButton.hidden = true;
             target.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
             window.history.replaceState({}, "", target.href);
@@ -3009,7 +3062,7 @@
       var activeWorkspace = activeScroll && activeScroll.closest("[data-beeui-chat]");
       var loadHistory = activeWorkspace && activeWorkspace.beeuiLoadAdjacentHistory;
       if (!activeScroll || !activeScroll.matches(".beeui-chat-messages") ||
-          typeof loadHistory !== "function") return;
+          typeof loadHistory !== "function" || suppressHistoryScrollLoad) return;
       if (activeScroll.scrollTop < 48) loadHistory(true);
       if (activeScroll.scrollHeight - activeScroll.scrollTop - activeScroll.clientHeight < 48 &&
           !(newMessagesButton && !newMessagesButton.hidden)) {
@@ -3119,7 +3172,9 @@
         var button = card && card.matches("[data-chat-inspect]:enabled, .beeui-result-card") && card;
         (button || scroll).focus({ preventScroll: true });
       }
+      suppressHistoryScrollLoad = true;
       restoreChatViewport(scroll, viewport);
+      requestAnimationFrame(function () { suppressHistoryScrollLoad = false; });
       var newMessages = workspace.querySelector("[data-chat-new-messages]");
       if (newMessages) {
         var unread = !newMessages.hidden;
@@ -3332,6 +3387,9 @@
       }, 15000);
       try {
         var pollUrl = safeUrl(refresh.href);
+        var visibleMessagePage = new URL(window.location.href).searchParams.get("message_page");
+        if (visibleMessagePage === null) pollUrl.searchParams.delete("message_page");
+        else pollUrl.searchParams.set("message_page", visibleMessagePage);
         var graphSection = canvasChat && canvasChat.closest("[data-canvas-workspace]").querySelector("[data-graph-workspace]");
         var response = await fetch(pollUrl, { credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal });
         var envelope = await boundedJson(response);
@@ -3372,14 +3430,17 @@
           }
         }
         renderContext(data.context);
-        renderMessages(data.messages, true, data.message_count);
-        renderMessagePagination(data.message_pagination);
+        var visiblePage = new URL(window.location.href).searchParams.get("message_page");
+        if (visiblePage === null) {
+          renderMessages(data.messages, true, data.message_count);
+          renderMessagePagination(data.message_pagination);
+        }
         setCanvasWaiting(data.complete ? "" : "processing");
         workspace.querySelector("[data-chat-state]").textContent = data.state;
         var pollRevision = envelope.data && envelope.data.revision;
         if (canvasChat && (typeof pollRevision === "string" || Number.isInteger(pollRevision)) &&
             String(pollRevision) !== composer.args.revision && !syncingControls) {
-          syncingControls = true;
+          beginControlsSync();
           setSubmitDisabled(true);
           try {
             await syncCanvasControls(composer.args.case_id);
@@ -3389,7 +3450,7 @@
               return;
             }
           } finally {
-            syncingControls = false;
+            endControlsSync();
             if (!disposed && workspace.isConnected) setSubmitDisabled(false);
           }
         }
@@ -3404,7 +3465,7 @@
           terminal = true;
           notice.textContent = "";
           if (canvasChat && composer.args.case_id) {
-            syncingControls = true; setSubmitDisabled(true);
+            beginControlsSync(); setSubmitDisabled(true);
             try {
               await syncCanvasControls(composer.args.case_id);
               manualReadRetries = 0;
@@ -3415,7 +3476,7 @@
               }
             }
             finally {
-              syncingControls = false;
+              endControlsSync();
               if (!disposed && workspace.isConnected) setSubmitDisabled(false);
             }
           } else finishPolling();
@@ -3469,22 +3530,45 @@
       function grow() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 160) + "px"; }
       input.addEventListener("input", grow); grow();
     });
-    if (composer.submit_on_enter) {
-      form.querySelectorAll("textarea").forEach(function (input) {
-        var composing = false;
-        input.addEventListener("compositionstart", function () { composing = true; });
-        input.addEventListener("compositionend", function () { composing = false; });
-        input.addEventListener("keydown", function (event) {
-          if (event.key === "Enter" && !event.shiftKey && !composing && !event.isComposing && event.keyCode !== 229) {
-            event.preventDefault();
-            form.requestSubmit();
-          }
-        });
-      });
+    var composingInputs = new WeakSet();
+    function trackCompositionStart(event) {
+      if (event.target && event.target.matches("textarea[name=message]")) composingInputs.add(event.target);
     }
+    function trackCompositionEnd(event) {
+      if (event.target && event.target.matches("textarea[name=message]")) composingInputs.delete(event.target);
+    }
+    function submitOnEnter(event) {
+      var input = event.target && event.target.closest &&
+        event.target.closest("[data-beeui-chat] textarea[name=message]");
+      if (!input || event.beeuiSubmitOnEnterHandled || event.key !== "Enter" || event.shiftKey ||
+          composingInputs.has(input) || event.isComposing || event.keyCode === 229) return;
+      var activeWorkspace = input.closest("[data-beeui-chat]");
+      if (activeWorkspace !== workspace) return;
+      var activeComposer;
+      try { activeComposer = JSON.parse(activeWorkspace.getAttribute("data-composer") || "null"); }
+      catch (_) { return; }
+      if (!activeComposer || activeComposer.submit_on_enter !== true || !input.form) return;
+      event.beeuiSubmitOnEnterHandled = true;
+      event.preventDefault();
+      if (composer.disabled || syncingControls || submit.disabled) {
+        var reason = composer.disabled ? "composer_disabled"
+          : syncingControls ? "controls_syncing" : "submit_disabled";
+        reportSubmitBlock(reason, submitBlockedMessage(reason));
+        return;
+      }
+      input.form.requestSubmit();
+    }
+    document.addEventListener("compositionstart", trackCompositionStart, true);
+    document.addEventListener("compositionend", trackCompositionEnd, true);
+    document.addEventListener("keydown", submitOnEnter, true);
     form.addEventListener("submit", function (event) {
       event.preventDefault();
-      if (submit.disabled || composer.disabled || syncingControls) return;
+      if (submit.disabled || composer.disabled || syncingControls) {
+        var reason = composer.disabled ? "composer_disabled"
+          : syncingControls ? "controls_syncing" : "submit_disabled";
+        reportSubmitBlock(reason, submitBlockedMessage(reason));
+        return;
+      }
       composer.fields.forEach(function (field) {
         var input = form.elements.namedItem(field.name);
         if (!input || typeof input.setCustomValidity !== "function") return;
@@ -3507,7 +3591,10 @@
         return;
       }
       var submittedUrl = new URL(window.location.href);
-      var submittedViewport = captureChatViewport(workspace.querySelector(".beeui-chat-messages"));
+      var submittedScroll = workspace.querySelector(".beeui-chat-messages");
+      var submittedViewport = captureChatViewport(submittedScroll);
+      var submittedAtHistoryBottom = Boolean(submittedScroll) &&
+        submittedScroll.scrollHeight - submittedScroll.scrollTop - submittedScroll.clientHeight < 48;
       setSubmitDisabled(true);
       setCanvasWaiting("sending");
       clearTimeout(timer);
@@ -3570,13 +3657,20 @@
       }
       var actionRequest = Promise.resolve();
       if (canvasChat && currentCaseId) {
-        syncingControls = true;
+        beginControlsSync();
         actionRequest = syncCanvasControls(currentCaseId).then(function () {
           var canvasRoot = workspace.closest("[data-canvas-workspace]");
-          if (!canvasRoot || canvasRoot.dataset.workspaceCaseId !== currentCaseId || composer.args.case_id !== currentCaseId) throw new Error("Case changed");
+          if (!canvasRoot || canvasRoot.dataset.workspaceCaseId !== currentCaseId || composer.args.case_id !== currentCaseId) {
+            var changed = new Error("Case changed");
+            changed.code = "case_changed";
+            throw changed;
+          }
           payload = Object.assign({}, composer.args, fieldValues);
           setSubmitDisabled(true);
-        }).finally(function () { syncingControls = false; });
+        }).finally(function () {
+          endControlsSync();
+          setSubmitDisabled(true);
+        });
       }
       actionRequest.then(function () {
         return requestBoundedAction("execute", { action_id: actionId, payload: payload }, document.documentElement.lang, function () { postAttempted = true; });
@@ -3586,6 +3680,14 @@
           var rejected = new Error("Action refused");
           rejected.code = response.error && response.error.code;
           throw rejected;
+        }
+        var latestHistoryUrl = null;
+        if (canvasChat && currentCaseId && submittedUrl.searchParams.has("message_page") &&
+            submittedAtHistoryBottom) {
+          latestHistoryUrl = new URL(submittedUrl.href);
+          latestHistoryUrl.searchParams.delete("message_page");
+          window.history.pushState({}, "", latestHistoryUrl.href);
+          historyCursor = null;
         }
         setCanvasWaiting("processing");
         var acceptedMessage = response.data && response.data.accepted_message;
@@ -3606,7 +3708,7 @@
           url.searchParams.set(composer.navigate.param, value);
           if (canvasChat) {
             var changedCase = composer.args[composer.navigate.result_key] !== value;
-            syncingControls = true; setSubmitDisabled(true);
+            beginControlsSync(); setSubmitDisabled(true);
             syncCanvasControls(value).then(function () {
               if (changedCase) refreshWorkspace(url, "push", null, true);
               else {
@@ -3619,24 +3721,34 @@
               }
               if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
             }).finally(function () {
-              syncingControls = false;
+              endControlsSync();
               setSubmitDisabled(false);
             });
           } else refreshWorkspace(url, "push");
         } else {
           if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
           if (canvasChat && currentCaseId) {
-            syncingControls = true;
+            var controlsSynced = false;
+            beginControlsSync();
             setSubmitDisabled(true);
             try {
               await syncCanvasControls(currentCaseId);
+              controlsSynced = true;
             } catch (readError) {
               if (!readError || readError.code !== "stale_canvas_controls") {
                 offerReadRetry(readError, function () { return syncCanvasControls(currentCaseId); });
               }
             } finally {
-              syncingControls = false;
+              endControlsSync();
               if (!disposed && workspace.isConnected) setSubmitDisabled(false);
+            }
+            if (controlsSynced && latestHistoryUrl &&
+                !disposed && workspace.isConnected) {
+              refreshWorkspace(latestHistoryUrl, "replace", null, false, {
+                top: 0,
+                nearEnd: true,
+                anchor: null
+              });
             }
           } else {
             refreshWorkspace(submittedUrl, "none", null, false, submittedViewport);
@@ -3669,6 +3781,17 @@
         }
         if (error && error.code === "stale_canvas_controls") {
           removePendingBubbles();
+          if (!postAttempted && messageInput && sentMessage && !composer.sensitive) {
+            messageInput.value = sentMessage;
+            messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          reportSubmitBlock(
+            "stale_canvas_controls",
+            document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+              ? "Управление кейсом устарело. Черновик сохранён; повторите только чтение."
+              : "Case controls are stale. Your draft is preserved; retry reading before submitting."
+          );
+          if (!disposed && workspace.isConnected) setSubmitDisabled(false);
           return;
         }
         setCanvasWaiting("");
@@ -3676,7 +3799,8 @@
         var definitelyRejected = error && [
           "input_not_saved",
           "login_approval_required",
-          "login_post_approval_required"
+          "login_post_approval_required",
+          "case_conflict"
         ].includes(error.code);
 
         if (canvasChat && !postAttempted && error &&
@@ -3686,7 +3810,29 @@
             messageInput.value = sentMessage;
             messageInput.dispatchEvent(new Event("input", { bubbles: true }));
           }
+          reportSubmitBlock(
+            "controls_read_failure",
+            document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+              ? "Не удалось прочитать актуальное управление кейсом. Черновик сохранён; повторите только чтение."
+              : "Current Case controls could not be read. Your draft is preserved; retry reading only."
+          );
           offerReadRetry(error, function () { return syncCanvasControls(currentCaseId); });
+          setSubmitDisabled(false);
+          return;
+        }
+
+        if (canvasChat && !postAttempted && error && error.code === "case_changed") {
+          removePendingBubbles();
+          if (messageInput && sentMessage && !composer.sensitive) {
+            messageInput.value = sentMessage;
+            messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          reportSubmitBlock(
+            "case_changed",
+            document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+              ? "Текущий кейс изменился. Черновик сохранён; проверьте кейс перед отправкой."
+              : "The current Case changed. Your draft is preserved; review the Case before submitting."
+          );
           setSubmitDisabled(false);
           return;
         }
@@ -3697,7 +3843,7 @@
             messageInput.value = sentMessage;
             messageInput.dispatchEvent(new Event("input", { bubbles: true }));
           }
-        } else if (messageInput && sentMessage && !composer.sensitive && !messageInput.value) {
+        } else if (!postAttempted && messageInput && sentMessage && !composer.sensitive && !messageInput.value) {
           messageInput.value = sentMessage;
           messageInput.dispatchEvent(new Event("input", { bubbles: true }));
           removePendingBubbles();
@@ -3762,7 +3908,7 @@
           }
         }
 
-        if (sentMessage && !composer.sensitive && !confirmedSaved) {
+        if (sentMessage && !composer.sensitive && !confirmedSaved && !reconciliationError) {
           document.querySelectorAll("[data-beeui-chat]").forEach(function (activeWorkspace) {
             var activeComposer;
             try { activeComposer = JSON.parse(activeWorkspace.getAttribute("data-composer") || "null"); }
@@ -3781,17 +3927,30 @@
 
         notice.setAttribute("role", "alert");
         if (reconciliationError && canvasChat && reconciliationError.code !== "stale_canvas_controls") {
+          if (messageInput && sentMessage && !composer.sensitive && !messageInput.value) {
+            messageInput.value = sentMessage;
+            messageInput.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          var reconciliationRetryMessage = reconciliationError.code === "case_updating"
+            ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+              ? "Кейс обновляется. Результат отправки не подтверждён. Повторите только чтение; действие не будет отправлено снова."
+              : "The Case is being updated. The submission outcome is unconfirmed. Retry reading only; the action will not be sent again.")
+            : document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+              ? "Результат отправки не подтверждён. Повторите только чтение; действие не будет отправлено снова."
+              : "The submission outcome is unconfirmed. Retry reading only; the action will not be sent again.";
           offerReadRetry(
             reconciliationError,
             function () { return syncCanvasControls(currentCaseId); },
-            document.documentElement.lang.toLowerCase().indexOf("ru") === 0
-              ? "Результат отправки не подтверждён. Повторите только чтение; действие не будет отправлено снова."
-              : "The submission outcome is unconfirmed. Retry reading only; the action will not be sent again."
+            reconciliationRetryMessage
           );
           setSubmitDisabled(false);
           return;
         }
-        notice.textContent = confirmedSaved
+        notice.textContent = error && error.code === "case_updating"
+          ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+            ? "Кейс обновляется. Действие отклонено; повторите только чтение."
+            : "The Case is being updated. The action was rejected; retry reading only.")
+          : confirmedSaved
           ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
             ? "Сообщение сохранено. Состояние Case обновлено; повторная отправка не выполнялась."
             : "The message was saved. Case state was refreshed; the action was not sent again.")
@@ -3814,6 +3973,9 @@
       controller.abort();
       inspection.cancel();
       cardTooltips(workspace, true);
+      document.removeEventListener("compositionstart", trackCompositionStart, true);
+      document.removeEventListener("compositionend", trackCompositionEnd, true);
+      document.removeEventListener("keydown", submitOnEnter, true);
       window.removeEventListener("pagehide", workspace.beeuiChatCleanup);
     };
     window.addEventListener("pagehide", workspace.beeuiChatCleanup, { once: true });

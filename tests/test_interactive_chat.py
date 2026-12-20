@@ -259,7 +259,8 @@ def test_terminal_canvas_controls_restore_chat_submit_after_sync_failure():
         encoding="utf-8"
     )
 
-    assert "finally {\n              syncingControls = false;" in javascript
+    assert "finally {\n              endControlsSync();" in javascript
+    assert "syncingControls = controlsSyncCount > 0;" in javascript
     assert (
         "if (!disposed && workspace.isConnected) setSubmitDisabled(false);"
         in javascript
@@ -280,6 +281,9 @@ def test_canvas_read_recovery_is_bounded_and_independent_of_run_polling():
     retry = javascript.split(
         "function offerReadRetry(error, retryRead, retryMessage)", 1
     )[1].split("function setCanvasWaiting", 1)[0]
+    read = javascript.split("async function readCanvasControls(caseId)", 1)[1].split(
+        "async function syncCanvasControls", 1
+    )[0]
     sync = javascript.split("async function syncCanvasControls(caseId)", 1)[1].split(
         "function setPolling", 1
     )[0]
@@ -290,15 +294,17 @@ def test_canvas_read_recovery_is_bounded_and_independent_of_run_polling():
         in retry
     )
     assert "!refresh" not in retry
-    assert "var delays = [100, 250, 500, 1000, 1500];" in sync
+    assert "var delays = [100, 250, 500, 1000, 1500];" in read
     assert (
         'fetch(projectionUrl, { credentials: "same-origin", cache: "no-store", redirect: "error" })'
-        in sync
+        in read
     )
-    assert 'stale.code = "stale_canvas_controls";' in sync
-    assert "readError.status === 409" in sync
-    assert "renderMessages(" in sync and "renderMessagePagination(" in sync
-    assert 'notice.dataset.canvasSyncError === "true"' in sync
+    assert 'stale.code = "stale_canvas_controls";' in read
+    assert "readError.status === 409" in read
+    assert "renderMessages(" in read and "renderMessagePagination(" in read
+    assert 'notice.dataset.canvasSyncError === "true"' in read
+    assert "return await readCanvasControls(caseId);" in sync
+    assert "endControlsSync();" in sync
 
 
 def test_post_success_and_unknown_outcome_use_read_only_case_reconciliation():
@@ -322,6 +328,91 @@ def test_post_success_and_unknown_outcome_use_read_only_case_reconciliation():
     assert (
         "The message was saved. Case state was refreshed; the action was not sent again."
         in chat
+    )
+
+
+def test_canvas_submit_resynchronizes_after_controls_and_stale_response():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    chat = javascript.split("var actionRequest = Promise.resolve();", 1)[1].split(
+        "workspace.beeuiChatCleanup", 1
+    )[0]
+    preflight = chat.split("actionRequest = syncCanvasControls(currentCaseId)", 1)[
+        1
+    ].split("actionRequest.then(function ()", 1)[0]
+    stale = chat.split('if (error && error.code === "stale_canvas_controls")', 1)[
+        1
+    ].split('setCanvasWaiting("");', 1)[0]
+
+    assert "endControlsSync();\n          setSubmitDisabled(true);" in preflight
+    assert "controlsSyncCount = Math.max(0, controlsSyncCount - 1);" in javascript
+    assert "if (!disposed && workspace.isConnected) setSubmitDisabled(false);" in stale
+    assert (
+        "submit.disabled = disabled || composer.disabled || syncingControls;"
+        in javascript
+    )
+    assert (
+        "The Case is being updated. No action was sent; retry reading only."
+        in javascript
+    )
+    assert (
+        "if (!postAttempted && messageInput && sentMessage && !composer.sensitive)"
+        in stale
+    )
+    assert "messageInput.value = sentMessage;" in chat
+
+
+def test_canvas_submit_blocks_report_safe_reason_and_preserve_draft():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    chat = javascript.split("function submitOnEnter(event)", 1)[1].split(
+        "workspace.beeuiChatCleanup", 1
+    )[0]
+
+    for reason in (
+        "submit_disabled",
+        "composer_disabled",
+        "controls_syncing",
+        "stale_canvas_controls",
+        "case_changed",
+        "controls_read_failure",
+    ):
+        assert f'"{reason}"' in chat
+    assert "notice.dataset.submitBlockReason = reason;" in javascript
+    assert 'console.info("BeeUI chat submission blocked", reason);' in javascript
+    assert "Your draft is preserved" in chat
+    assert chat.index(
+        "if (composer.disabled || syncingControls || submit.disabled)"
+    ) < chat.index("input.form.requestSubmit();")
+    assert 'changed.code = "case_changed";' in chat
+    assert 'requestBoundedAction("execute"' in chat
+
+
+def test_canvas_case_action_reenables_submit_after_control_sync():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    action_result = javascript.split("function actionResult(", 1)[1].split(
+        "function contextAction(", 1
+    )[0]
+    success = action_result.split('if (changedCase) refreshWorkspace(url, "push");', 1)[
+        1
+    ].split("}).catch(function (error)", 1)[0]
+    failure = action_result.split("}).catch(function (error)", 1)[1]
+
+    assert (
+        "endControlsSync();\n          if (!disposed && workspace.isConnected) setSubmitDisabled(false);"
+        in success
+    )
+    assert (
+        "endControlsSync();\n          if (!disposed && workspace.isConnected) setSubmitDisabled(false);"
+        in failure
+    )
+    assert (
+        "submit.disabled = disabled || composer.disabled || syncingControls;"
+        in javascript
     )
 
 
