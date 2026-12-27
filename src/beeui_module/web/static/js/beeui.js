@@ -1366,26 +1366,53 @@
     if (url.origin !== window.location.origin) throw new Error("Foreign workspace URL");
     return url;
   }
-  async function boundedJson(response) {
-    if (!response.body) throw new Error("Workspace request refused");
+  async function boundedJson(response, allowUnsuccessful) {
+    var contentType = response.headers && response.headers.get("content-type") || "";
+    if (!response.body) {
+      var emptyBody = new Error("Workspace response body unavailable");
+      emptyBody.status = response.status;
+      emptyBody.contentType = contentType;
+      emptyBody.code = "response_body_unavailable";
+      throw emptyBody;
+    }
     var reader = response.body.getReader(), parts = [], size = 0;
     try {
       while (true) {
         var chunk = await reader.read();
         if (chunk.done) break;
         size += chunk.value.byteLength;
-        if (size > 131072) throw new Error("Workspace response limit");
+        if (size > 131072) {
+          var oversized = new Error("Workspace response limit");
+          oversized.status = response.status;
+          oversized.contentType = contentType;
+          oversized.code = "response_body_too_large";
+          oversized.receivedBytes = size;
+          oversized.maxBytes = 131072;
+          throw oversized;
+        }
         parts.push(chunk.value);
       }
     } finally { await reader.cancel(); }
     var bytes = new Uint8Array(size), offset = 0;
     parts.forEach(function (part) { bytes.set(part, offset); offset += part.byteLength; });
-    var value = JSON.parse(new TextDecoder().decode(bytes));
-    if (!response.ok) {
+    var value;
+    try {
+      value = JSON.parse(new TextDecoder().decode(bytes));
+    } catch (parseError) {
+      var invalidJson = new Error("Workspace response was not valid JSON");
+      invalidJson.status = response.status;
+      invalidJson.contentType = contentType;
+      invalidJson.code = "invalid_json_response";
+      invalidJson.responseBytes = size;
+      invalidJson.cause = parseError;
+      throw invalidJson;
+    }
+    if (!response.ok && allowUnsuccessful !== true) {
       var failure = new Error("Workspace request refused");
       failure.status = response.status;
       var code = value && (value.code || value.error && value.error.code || value.data && value.data.code);
       if (typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(code)) failure.code = code;
+      failure.contentType = contentType;
       throw failure;
     }
     return value;
@@ -1409,10 +1436,11 @@
 
   function createExecutionInspector(inspector, onClose) {
     var inspectorNotice = inspector.querySelector("[data-inspector-notice]");
+    var inspectorRetry = inspector.querySelector("[data-inspector-retry]");
     var inspectorContext = inspector.querySelector("[data-inspector-context]");
     var inspectorSections = Array.from(inspector.querySelectorAll("[data-inspector-section]"));
     var inspectorTable = inspector.querySelector("[data-inspector-table]");
-    var inspectorRequest, inspectedId;
+    var inspectorRequest, inspectedId, inspectorHref;
     var inspectorHome = inspector.parentNode;
     function inspectorTableRows(table) {
       if (table == null) return null;
@@ -1512,18 +1540,12 @@
         section.querySelector("[data-inspector-empty]").hidden = Boolean(items.length);
       });
     }
-    async function open(id, title, href, button, context) {
-      if (inspectedId || !id) return;
-      inspectedId = id;
-      inspector.querySelector("[data-inspector-title]").textContent = title;
-      if (inspectorContext) {
-        inspectorContext.textContent = typeof context === "string" && context.length <= 180
-          ? context
-          : "";
-        inspectorContext.hidden = inspectorContext.textContent === "";
-      }
+    async function loadInspector() {
+      if (!inspectedId || !inspectorHref) return;
+      if (inspectorRequest) inspectorRequest.abort();
       inspectorNotice.textContent = inspector.dataset.loading;
       inspectorNotice.hidden = false;
+      inspectorRetry.hidden = true;
       inspectorTable.hidden = true;
       inspectorTable.querySelector("thead").replaceChildren();
       inspectorTable.querySelector("tbody").replaceChildren();
@@ -1531,32 +1553,60 @@
         section.hidden = true;
         section.querySelector("[data-inspector-rows]").replaceChildren();
       });
-      document.body.append(inspector);
-      (window.tabler || window.bootstrap).Modal.getOrCreateInstance(inspector).show(button);
       var request = new AbortController();
       inspectorRequest = request;
       var deadline = setTimeout(function () { request.abort(); }, 10000);
       try {
-        var response = await fetch(safeUrl(href), {
+        var response = await fetch(safeUrl(inspectorHref), {
           credentials: "same-origin", cache: "no-store", redirect: "error", signal: request.signal
         });
         var envelope = await boundedJson(response);
-        if (envelope.ok !== true) throw new Error("Inspector request refused");
+        if (!response.ok || envelope.ok !== true) {
+          var failure = new Error("Inspector request refused");
+          failure.status = response.status;
+          failure.code = envelope.error && envelope.error.code;
+          throw failure;
+        }
         if (request === inspectorRequest) renderInspector(envelope.data);
-      } catch (_) {
-        if (request === inspectorRequest) inspectorNotice.textContent = inspector.dataset.unavailable;
+      } catch (error) {
+        if (request === inspectorRequest && error.name !== "AbortError") {
+          var ru = document.documentElement.lang.toLowerCase().indexOf("ru") === 0;
+          inspectorNotice.textContent = error.status === 409 && error.code === "case_updating"
+            ? (ru ? "Кейс обновляется. Повторите чтение." : "The Case is updating. Retry reading.")
+            : (ru ? "Данные исследования пока не удалось прочитать." : "Investigation data could not be read yet.");
+          inspectorRetry.hidden = false;
+        }
       } finally {
         clearTimeout(deadline);
       }
     }
+    async function open(id, title, href, button, context, inlineData) {
+      if (inspectedId || !id) return;
+      inspectedId = id;
+      inspectorHref = typeof href === "string" && href ? href : null;
+      inspector.querySelector("[data-inspector-title]").textContent = title;
+      if (inspectorContext) {
+        inspectorContext.textContent = typeof context === "string" && context.length <= 180
+          ? context
+          : "";
+        inspectorContext.hidden = inspectorContext.textContent === "";
+      }
+      document.body.append(inspector);
+      (window.tabler || window.bootstrap).Modal.getOrCreateInstance(inspector).show(button);
+      if (inlineData) renderInspector(inlineData);
+      else await loadInspector();
+    }
+    inspectorRetry.addEventListener("click", loadInspector);
     function cancel() {
       if (inspectorRequest) inspectorRequest.abort();
       inspectorRequest = null;
+      inspectorRetry.hidden = true;
     }
     inspector.addEventListener("hidden.bs.modal", function () {
       cancel();
       var closedId = inspectedId;
       inspectedId = null;
+      inspectorHref = null;
       if (inspectorHome.isConnected) inspectorHome.append(inspector);
       else { (window.tabler || window.bootstrap).Modal.getOrCreateInstance(inspector).dispose(); inspector.remove(); }
       onClose(closedId);
@@ -1622,13 +1672,51 @@
       controlsSyncCount = Math.max(0, controlsSyncCount - 1);
       syncingControls = controlsSyncCount > 0;
     }
-    function offerReadRetry(error, retryRead, retryMessage) {
-      var readFailure = error && error.code === "case_updating"
+    function offerReadRetry(error, retryRead, retryMessage, recoveredAttempts) {
+      var approvalAccepted = acceptedSqlApprovalCaseId === composer.args.case_id ||
+        acceptedActionCaseId === composer.args.case_id;
+      var transient = Boolean(error && (!error.status || error.status >= 500 ||
+        error.status === 409 && error.code === "case_updating"));
+      if (transient && retryRead && (recoveredAttempts || 0) < 3) {
+        var recoveryDelays = [250, 500, 1000];
+        setTimeout(async function () {
+          try {
+            await retryRead();
+            if (notice.dataset.canvasSyncError === "true") {
+              notice.textContent = "";
+              delete notice.dataset.canvasSyncError;
+            }
+          } catch (retryError) {
+            if (!retryError || retryError.code !== "stale_canvas_controls") {
+              offerReadRetry(retryError, retryRead, retryMessage, (recoveredAttempts || 0) + 1);
+            }
+          }
+        }, recoveryDelays[recoveredAttempts || 0]);
+        notice.textContent = approvalAccepted
+          ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+            ? "Разрешение принято. Обновляется состояние Case; выполняется только чтение."
+            : "Approval was accepted. Case state is updating; only reading is retried.")
+          : (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+            ? "Состояние Case обновляется; выполняется только чтение."
+            : "Case state is updating; only reading is retried.");
+        notice.dataset.canvasSyncError = "true";
+        notice.setAttribute("role", "status");
+        return;
+      }
+      var safeCode = error && typeof error.code === "string" && /^[a-z0-9_]{1,80}$/.test(error.code)
+        ? error.code : "canvas_read_unavailable";
+      var safeStatus = Number.isInteger(error && error.status) ? error.status : 0;
+      var readFailure = approvalAccepted
         ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
-          ? "Кейс обновляется. Действие не отправлено; повторите только чтение."
-          : "The Case is being updated. No action was sent; retry reading only.")
-        : labels.read_failed || labels.result_failed || "The saved Case could not be read yet. No action was sent.";
-      notice.replaceChildren(document.createTextNode(retryMessage || readFailure));
+          ? "Разрешение принято, но состояние Case пока недоступно (HTTP " + safeStatus + ", " + safeCode + ")."
+          : "Approval was accepted, but Case state is unavailable (HTTP " + safeStatus + ", " + safeCode + ").")
+        : (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+          ? "Не удалось прочитать Case (HTTP " + safeStatus + ", " + safeCode + "). Состояние действия не подтверждено."
+          : "Could not read the Case (HTTP " + safeStatus + ", " + safeCode + "). Action status is unconfirmed.");
+      var failureText = retryMessage
+        ? retryMessage + " (HTTP " + safeStatus + ", " + safeCode + ")"
+        : readFailure;
+      notice.replaceChildren(document.createTextNode(failureText));
       notice.dataset.canvasSyncError = "true";
       var retry = document.createElement("button");
       retry.type = "button";
@@ -1657,13 +1745,33 @@
     }
     function setCanvasWaiting(state) {
       if (!waiting) return;
-      var visible = state === "sending" || state === "processing";
+      var visible = state === "sending" || state === "processing" || state === "starting";
+      if (waitingActionCaseId === composer.args.case_id && waitingActionLifecycleSeen) visible = false;
+      var researchPending = false;
+      if (state === "processing" || state === "starting") {
+        var messagesRoot = workspace.querySelector("[data-chat-messages]");
+        var operatorMessages = messagesRoot
+          ? messagesRoot.querySelectorAll(".chat-bubble-me[data-message-type]")
+          : [];
+        var latestOperatorMessage = operatorMessages.length
+          ? operatorMessages[operatorMessages.length - 1]
+          : null;
+        researchPending = !!latestOperatorMessage &&
+          latestOperatorMessage.dataset.messageType === "investigation_request";
+        var activeExecution = messagesRoot &&
+          messagesRoot.querySelector('[data-message-type="execution"][data-message-terminal="false"]');
+        if (activeExecution && waitingActionCaseId !== composer.args.case_id) visible = false;
+        else if (researchPending && waitingActionCaseId !== composer.args.case_id) visible = true;
+        if (state === "processing" && !researchPending && !activeExecution) {
+          visible = true;
+        }
+      }
       waiting.hidden = !visible;
       if (!visible) return;
       var label = waiting.querySelector("[data-canvas-chat-waiting-label]");
       if (label) label.textContent = document.documentElement.lang === "ru"
-        ? (state === "sending" ? "Отправляем…" : "Выполняется…")
-        : (state === "sending" ? "Sending…" : "Processing…");
+        ? "Выполняется…"
+        : "Processing…";
     }
     var historyToggle = workspace.querySelector("[data-chat-history-toggle]");
     var historyHiddenKey = "beeui-chat-history:" + window.location.pathname + ":" + workspace.id;
@@ -1680,6 +1788,25 @@
     var controller = new AbortController();
     var timer, attempts = 0, failures = 0, fingerprint = "", disposed = false, terminal = false, pollGeneration = 0;
     var closeContextModal, deferredRefresh, resultOpen = false, syncingControls = false;
+    var sqliApprovalInFlight = false;
+    var awaitingSqlApprovalRunId = null;
+    var acceptedSqlApprovalCaseId = null;
+    var acceptedSqlApprovalRunId = null;
+    var acceptedActionCaseId = null;
+    var waitingActionCaseId = null;
+    var waitingActionMessageId = null;
+    var waitingActionRunId = null;
+    var waitingActionLifecycleSeen = false;
+    var deferredSummaryTimers = new Map();
+    var deferredResultTimers = new Map();
+    var deferredSummaryCaseId = composer.args.case_id;
+    var latestCanvasProjection = null;
+    var releasedSummaryKeys = new Set();
+    var releasedResultKeys = new Set();
+    var graphEventFingerprint = "";
+    var graphEventInFlightFingerprint = "";
+    var graphSyncRevision = 0;
+    var graphController = null;
     var controlsSyncCount = 0;
     var inspector = workspace.querySelector("[data-chat-inspector]");
     var inspection = createExecutionInspector(inspector, function (id) {
@@ -1698,12 +1825,16 @@
       var outcomeText = execution.outcome === undefined ? "" : execution.outcome;
       var rows = execution.metrics === undefined ? [] : execution.metrics;
       if (!message.name || !message.status || !validExecutionTime(message.timestamp) ||
+          message.terminal != null && typeof message.terminal !== "boolean" ||
           !["secondary", "blue", "green", "yellow", "red"].includes(tone) ||
           !boundedText(outcomeText, 160) ||
           (execution.duration_ms != null && !executionCount(execution.duration_ms, 10 ** 12)) ||
           !Array.isArray(rows) || rows.length > 8 ||
-          (result && (progress != null || execution.inspector_href != null)) ||
+          (result && (progress == null || execution.inspector_href != null)) ||
           (progress != null && (typeof progress !== "object" || Array.isArray(progress) ||
+            !["blue", "red"].includes(progress.tone === undefined ? "blue" : progress.tone) ||
+            progress.indeterminate != null && typeof progress.indeterminate !== "boolean" ||
+            progress.indeterminate === true && (result || message.terminal === true || progress.total != null) ||
             (progress.completed != null && !executionCount(progress.completed, 10 ** 9)) ||
             (progress.total != null && (!executionCount(progress.total, 10 ** 9) ||
               progress.total === 0 || progress.completed == null || progress.completed > progress.total))))) {
@@ -1715,6 +1846,17 @@
       card.querySelector("[data-card-tone]").classList.replace("bg-secondary-lt", "bg-" + tone + "-lt");
       card.querySelector("[data-card-icon]").classList.replace("ti-circle-dashed", "ti-" + icons[tone]);
       card.setAttribute("data-message-id", message.id);
+      if (Number.isSafeInteger(message.sequence_revision) && message.sequence_revision > 0) {
+        card.dataset.messageSequenceRevision = String(message.sequence_revision);
+      }
+      card.dataset.messageType = message.type || (result ? "result" : "execution");
+      card.dataset.messageSource = typeof message.source === "string" ? message.source : "";
+      card.dataset.runId = typeof message.run_id === "string"
+        ? message.run_id : card.dataset.messageSource;
+      if (message.run_row_start === true) card.dataset.runRowStart = "true";
+      card.dataset.messageSourceRequestId = typeof message.source_message_id === "string" ? message.source_message_id : "";
+      card.dataset.messageExecutionKind = typeof execution.kind === "string" ? execution.kind : "";
+      card.dataset.messageTerminal = message.terminal === true || result ? "true" : "false";
       card.querySelector("[data-execution-name]").textContent = message.name;
       {
         var description = [message.status];
@@ -1738,10 +1880,30 @@
       });
       metrics.hidden = !rows.length;
       var bar = card.querySelector("[data-execution-progress]");
+      var progressValue = card.querySelector("[data-execution-progress-value]");
       bar.hidden = progress == null;
+      if (progress) {
+        progressValue.classList.toggle("bg-red", progress.tone === "red");
+        progressValue.classList.toggle("bg-blue", progress.tone !== "red");
+      }
       if (progress && progress.total != null) {
-        bar.max = progress.total;
-        bar.value = progress.completed;
+        progressValue.classList.remove("progress-bar-indeterminate");
+        progressValue.setAttribute("aria-valuemin", "0");
+        progressValue.setAttribute("aria-valuemax", String(progress.total));
+        progressValue.setAttribute("aria-valuenow", String(progress.completed));
+        progressValue.style.width = (progress.completed * 100 / progress.total) + "%";
+      } else if (progress && progress.indeterminate === true && !result && message.terminal !== true) {
+        progressValue.classList.add("progress-bar-indeterminate");
+        progressValue.removeAttribute("aria-valuemin");
+        progressValue.removeAttribute("aria-valuemax");
+        progressValue.removeAttribute("aria-valuenow");
+        progressValue.style.removeProperty("width");
+      } else if (progress) {
+        progressValue.classList.remove("progress-bar-indeterminate");
+        progressValue.removeAttribute("aria-valuemin");
+        progressValue.removeAttribute("aria-valuemax");
+        progressValue.removeAttribute("aria-valuenow");
+        progressValue.style.removeProperty("width");
       }
       if (result) {
         var resultUrl = messageUrl(execution.href);
@@ -1753,6 +1915,35 @@
       }
       return card;
     }
+    workspace.beeuiOpenExecutionInspector = function (detail, trigger) {
+      var canvasRoot = canvasChat && canvasChat.closest("[data-canvas-workspace]");
+      if (!detail || typeof detail.id !== "string" ||
+          !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(detail.id) ||
+          typeof detail.title !== "string" || detail.title.length > 256 ||
+          typeof detail.href !== "string" ||
+          !workspace.isConnected || !canvasRoot ||
+          canvasRoot.dataset.workspaceCaseId !== composer.args.case_id) return false;
+      try {
+        var href = messageUrl(detail.href);
+        var prefix = (document.body.getAttribute("data-beeui-route-prefix") || "").replace(/\/$/, "");
+        var params = href.searchParams;
+        if (!href.pathname.startsWith(prefix + "/api/") ||
+            !href.pathname.endsWith("/execution") ||
+            params.getAll("case_id").length !== 1 ||
+            params.get("case_id") !== composer.args.case_id ||
+            params.getAll("run_id").length !== 1 ||
+            !/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(params.get("run_id") || "") ||
+            params.getAll("execution_id").length !== 1 ||
+            !/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(params.get("execution_id") || "") ||
+            params.getAll("lang").length !== 1 || !["en", "ru"].includes(params.get("lang"))) {
+          return false;
+        }
+        inspection.open(detail.id, detail.title, href.href, trigger || null);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
     workspace.addEventListener("click", function (event) {
       var button = event.target.closest("[data-chat-inspect]");
       if (!button || button.disabled) return;
@@ -2034,6 +2225,27 @@
         var previousCaseId = canvasWorkspace.dataset.workspaceCaseId;
         canvasWorkspace.dataset.workspaceCaseId = next.args.case_id;
         if (previousCaseId !== next.args.case_id) {
+          deferredSummaryTimers.forEach(function (deferredTimer) {
+            clearTimeout(deferredTimer);
+          });
+          deferredSummaryTimers.clear();
+          deferredResultTimers.forEach(function (deferredTimer) {
+            clearTimeout(deferredTimer);
+          });
+          deferredResultTimers.clear();
+          deferredSummaryCaseId = next.args.case_id;
+          releasedSummaryKeys.clear();
+          releasedResultKeys.clear();
+          latestCanvasProjection = null;
+          waitingActionCaseId = null;
+          waitingActionMessageId = null;
+          waitingActionRunId = null;
+          waitingActionLifecycleSeen = false;
+          graphEventFingerprint = "";
+          graphEventInFlightFingerprint = "";
+          graphSyncRevision += 1;
+          if (graphController) graphController.abort();
+          graphController = null;
           canvasWorkspace.dispatchEvent(new CustomEvent("beeuiworkspacecasechange"));
         }
       }
@@ -2049,6 +2261,7 @@
           ) {
             var currentPage = new URL(window.location.href).searchParams.get("message_page");
             if (currentPage !== null) synchronized.searchParams.set("message_page", currentPage);
+            else synchronized.searchParams.delete("message_page");
             return synchronized.pathname + synchronized.search;
           }
         } catch (_) {}
@@ -2061,9 +2274,13 @@
       var currentUrl = new URL(window.location.href);
       var messagePage = currentUrl.searchParams.get("message_page");
       if (messagePage !== null) url.searchParams.set("message_page", messagePage);
+      else url.searchParams.delete("message_page");
       return url.pathname + url.search;
     }
     async function syncTerminalGraph(caseId, revision, pageContext) {
+      if (graphController) graphController.abort();
+      graphController = new AbortController();
+      var currentGraphController = graphController;
       var graphSection = canvasChat && canvasChat.closest("[data-canvas-workspace]") &&
         canvasChat.closest("[data-canvas-workspace]").querySelector("[data-graph-workspace]");
       var graphUrl = messageUrl(canvasControlsHref(caseId));
@@ -2071,9 +2288,14 @@
       var delays = [100, 250, 500, 1000, 1500];
       var failure = "terminal_graph_unavailable";
       for (var attempt = 0; attempt < delays.length; attempt += 1) {
+        var graphRequestController = new AbortController();
+        var abortGraphRequest = function () { graphRequestController.abort(); };
+        currentGraphController.signal.addEventListener("abort", abortGraphRequest, { once: true });
+        var graphTimeout = window.setTimeout(function () { graphRequestController.abort(); }, 8000);
         try {
           var response = await fetch(graphUrl.pathname + graphUrl.search, {
-            credentials: "same-origin", cache: "no-store", redirect: "error"
+            credentials: "same-origin", cache: "no-store", redirect: "error",
+            signal: graphRequestController.signal
           });
           var envelope = await boundedJson(response);
           var data = envelope && envelope.data;
@@ -2104,12 +2326,17 @@
             delete graphStatus.dataset.graphFailure;
             graphStatus.textContent = "";
           }
+          if (graphController === currentGraphController) graphController = null;
           return true;
         } catch (error) {
+          if (graphController !== currentGraphController) return false;
           if (!isCurrentPageContext(pageContext)) return false;
           if (attempt < delays.length - 1) {
             await new Promise(function (resolve) { setTimeout(resolve, delays[attempt]); });
           }
+        } finally {
+          clearTimeout(graphTimeout);
+          currentGraphController.signal.removeEventListener("abort", abortGraphRequest);
         }
       }
       var graphStatus = graphSection && graphSection.querySelector("[data-graph-runtime-status]");
@@ -2120,10 +2347,7 @@
           ? "Финальный граф не удалось синхронизировать. Повторите чтение сохранённого кейса."
           : "The final graph could not be synchronized. Retry reading the saved Case.";
       }
-      notice.textContent = document.documentElement.lang === "ru"
-        ? "Кейс завершён, но граф не синхронизирован. Доступно только повторное чтение."
-        : "The Case is complete, but the graph is not synchronized. Only a read retry is available.";
-      notice.dataset.canvasSyncError = "true";
+      if (graphController === currentGraphController) graphController = null;
       return false;
     }
     function capturePageContext(caseId) {
@@ -2131,14 +2355,17 @@
       return {
         revision: pageTabState.version,
         caseId: caseId,
+        currentCaseId: composer.args.case_id,
+        pageCaseId: url.searchParams.get("run_id"),
         messagePage: url.searchParams.get("message_page")
       };
     }
     function isCurrentPageContext(context) {
       if (!context || disposed || !workspace.isConnected ||
-          pageTabState.version !== context.revision || composer.args.case_id !== context.caseId) return false;
+          pageTabState.version !== context.revision ||
+          ![context.currentCaseId, context.caseId].includes(composer.args.case_id)) return false;
       var url = new URL(window.location.href);
-      return url.searchParams.get("run_id") === context.caseId &&
+      return [context.pageCaseId, context.caseId].includes(url.searchParams.get("run_id")) &&
         url.searchParams.get("message_page") === context.messagePage;
     }
     async function readCanvasControls(caseId) {
@@ -2163,7 +2390,8 @@
             stale.code = "stale_canvas_controls";
             throw stale;
           }
-          var transient = !readError.status || readError.status === 409 || readError.status >= 500;
+          var transient = !readError.status || readError.status >= 500 ||
+            readError.status === 409 && readError.code === "case_updating";
           if (!transient || attempt === 4) {
             var exhausted = new Error("Saved Case read unavailable");
             exhausted.status = readError.status;
@@ -2191,29 +2419,95 @@
       var visiblePage = new URL(window.location.href).searchParams.get("message_page");
       if (visiblePage === null && Array.isArray(envelope.data.presentation.messages)) {
         renderContext(envelope.data.presentation.context);
+        var projectedMessages = envelope.data.presentation.messages;
+        if (waitingActionCaseId === caseId && !waitingActionLifecycleSeen) {
+          var actionExecution = projectedMessages.find(function (message) {
+            return message && message.type === "execution" &&
+              ((waitingActionMessageId && message.source_message_id === waitingActionMessageId) ||
+               (waitingActionRunId && message.run_id === waitingActionRunId));
+          });
+          waitingActionLifecycleSeen = Boolean(actionExecution);
+          if (!waitingActionRunId && actionExecution && typeof actionExecution.run_id === "string") {
+            waitingActionRunId = actionExecution.run_id;
+          }
+        }
         renderMessages(
-          envelope.data.presentation.messages,
+          projectedMessages,
           true,
           envelope.data.presentation.message_count
         );
+        latestCanvasProjection = {
+          caseId: caseId,
+          messages: projectedMessages,
+          messageCount: envelope.data.presentation.message_count
+        };
         renderMessagePagination(envelope.data.presentation.message_pagination);
         workspace.querySelector("[data-chat-state]").textContent = envelope.data.presentation.state;
         setCanvasWaiting(envelope.data.presentation.complete ? "" : "processing");
+      } else if (visiblePage !== null && Number.isInteger(envelope.data.presentation.message_count) &&
+          envelope.data.presentation.message_count > Number(workspace.dataset.chatMessageCount || 0)) {
+        var unreadMessages = workspace.querySelector("[data-chat-new-messages]");
+        if (unreadMessages) unreadMessages.hidden = false;
       }
-      var canvasRoot = workspace.closest("[data-canvas-workspace]");
-      var caseTitle = canvasRoot && canvasRoot.querySelector("[data-workspace-case-title]");
-      if (caseTitle && typeof envelope.data.display_title === "string" && envelope.data.display_title.length <= 160 && caseTitle.textContent.trim() !== envelope.data.display_title) {
-        if (canvasRoot.beeuiRefreshCaseHeader) canvasRoot.beeuiRefreshCaseHeader();
-      }
-      setPolling(envelope.data.presentation.canvas_refresh);
-      var terminalGraphSynced = true;
-      if (envelope.data.presentation.complete === true) {
-        terminalGraphSynced = await syncTerminalGraph(caseId, envelope.data.revision, pageContext);
-      }
-      if (notice.dataset.canvasSyncError === "true" && terminalGraphSynced) {
+      if (notice.dataset.canvasSyncError === "true") {
         notice.textContent = "";
         delete notice.dataset.canvasSyncError;
       }
+      var canvasRoot = workspace.closest("[data-canvas-workspace]");
+      var caseTitle = canvasRoot && canvasRoot.querySelector("[data-workspace-case-title]");
+      var projectedHeader = envelope.data.presentation.canvas_header;
+      if (caseTitle && projectedHeader && canvasRoot.beeuiRefreshCaseHeader &&
+          (caseTitle.textContent.trim() !== projectedHeader.title || caseTitle.dataset.workspaceTitleVersion !== projectedHeader.version)) {
+        canvasRoot.beeuiRefreshCaseHeader(projectedHeader);
+      }
+      var nextRefresh = envelope.data.presentation.canvas_refresh;
+      var projectedMessages = envelope.data.presentation.messages || [];
+      var graphEvents = projectedMessages.filter(function (message) {
+        return message && (message.type === "execution" || message.type === "result");
+      }).map(function (message) {
+        return [message.id, message.sequence_revision, message.source, message.run_id];
+      });
+      var nextGraphEventFingerprint = JSON.stringify(graphEvents);
+      if (graphEvents.length && nextGraphEventFingerprint !== graphEventFingerprint &&
+          nextGraphEventFingerprint !== graphEventInFlightFingerprint) {
+        graphEventInFlightFingerprint = nextGraphEventFingerprint;
+        var graphRequestRevision = ++graphSyncRevision;
+        syncTerminalGraph(caseId, envelope.data.revision, pageContext).then(function (applied) {
+          if (graphRequestRevision === graphSyncRevision && applied) {
+            graphEventFingerprint = nextGraphEventFingerprint;
+          }
+        }).catch(function () {}).finally(function () {
+          if (graphRequestRevision === graphSyncRevision) graphEventInFlightFingerprint = "";
+        });
+      }
+      var continuationResultVisible = awaitingSqlApprovalRunId && projectedMessages.some(function (message) {
+        return message && message.kind === "result" && message.terminal === true &&
+          (message.source === awaitingSqlApprovalRunId || message.run_id === awaitingSqlApprovalRunId);
+      });
+      var continuationTerminalVisible = awaitingSqlApprovalRunId && projectedMessages.some(function (message) {
+        return message && ["investigation", "refused", "publication_error"].includes(message.type) &&
+          message.source === awaitingSqlApprovalRunId;
+      });
+      if (continuationTerminalVisible &&
+          (continuationResultVisible || projectedMessages.some(function (message) {
+            return message && ["refused", "publication_error"].includes(message.type) &&
+              message.source === awaitingSqlApprovalRunId;
+          }))) awaitingSqlApprovalRunId = null;
+      if (awaitingSqlApprovalRunId && !nextRefresh) {
+        nextRefresh = {
+          href: canvasControlsHref(caseId),
+          interval_ms: 250,
+          max_attempts: 300
+        };
+      }
+      if (acceptedSqlApprovalCaseId === caseId && envelope.data.presentation.complete === true &&
+          projectedMessages.some(function (message) {
+            return message && message.type === "investigation" && message.source === acceptedSqlApprovalRunId;
+          })) {
+        acceptedSqlApprovalCaseId = null;
+        acceptedSqlApprovalRunId = null;
+      }
+      setPolling(nextRefresh);
       if (performance.measure) {
         performance.measure("beeui.canvas.projection", { start: start, end: received });
         performance.measure("beeui.canvas.dom", { start: received, end: performance.now() });
@@ -2230,19 +2524,27 @@
         if (!disposed && workspace.isConnected) setSubmitDisabled(false);
       }
     }
+    workspace.beeuiSyncCanvasControls = syncCanvasControls;
     function setPolling(next) {
+      var nextRefresh = next && typeof next.href === "string" && Number.isInteger(next.interval_ms) &&
+        Number.isInteger(next.max_attempts) && next.interval_ms >= 250 && next.max_attempts > 0
+        ? next : null;
+      if (refresh && nextRefresh && refresh.href === nextRefresh.href &&
+          refresh.interval_ms === nextRefresh.interval_ms && refresh.max_attempts === nextRefresh.max_attempts &&
+          !terminal && attempts < refresh.max_attempts && !controller.signal.aborted) return;
       pollGeneration += 1;
       clearTimeout(timer);
       controller.abort();
       controller = new AbortController();
-      refresh = next && typeof next.href === "string" && Number.isInteger(next.interval_ms) &&
-        Number.isInteger(next.max_attempts) && next.interval_ms >= 250 && next.max_attempts > 0
-        ? next : null;
+      refresh = nextRefresh;
       attempts = 0;
       failures = 0;
       terminal = !refresh;
       if (refresh && !disposed) poll(pollGeneration);
       else setCanvasWaiting("");
+    }
+    function isCaseUpdatingRead(error) {
+      return Boolean(error && error.code === "case_updating");
     }
     function actionResult(action, response, preserveDraft, trigger) {
       if (response.ok !== true) throw new Error("Action refused");
@@ -2407,6 +2709,10 @@
       if (canvasChat && caseId && (action.navigate || sameControlledCase)) {
         var changedCase = action.navigate &&
           action.args[action.navigate.result_key] !== caseId;
+        if (changedCase) {
+          refreshWorkspace(url, "push");
+          return;
+        }
         beginControlsSync(); setSubmitDisabled(true);
         return syncCanvasControls(caseId).then(function () {
           if (action.action_id === "beescan_access" &&
@@ -2452,7 +2758,6 @@
             settleAccessContinuation(0);
             return;
           }
-          if (changedCase) refreshWorkspace(url, "push");
           endControlsSync();
           if (!disposed && workspace.isConnected) setSubmitDisabled(false);
         }).catch(function (error) {
@@ -2527,6 +2832,195 @@
             ? "Не удалось проверить текущее разрешённое действие. Данные не отправлены."
             : "The current authorized action could not be checked. No data was submitted.";
         });
+        return;
+      }
+      if (kind === "action" && action.action_id === "beescan_sqli_approval" && !action.fields.length) {
+        if (sqliApprovalInFlight) return;
+        sqliApprovalInFlight = true;
+        var approvalCaseId = action.args.case_id;
+        var approvalCanvasRoot = canvasChat && canvasChat.closest("[data-canvas-workspace]");
+        var approvalPostStarted = false;
+        var approvalAcknowledged = false;
+        var approvalRefused = false;
+        var approvalButtons = [];
+        notice.className = "";
+        notice.removeAttribute("role");
+        notice.textContent = "";
+        workspace.querySelectorAll("[data-chat-action]").forEach(function (button) {
+          try {
+            var candidate = JSON.parse(button.getAttribute("data-chat-action"));
+            if (candidate.action_id === action.action_id && candidate.args.case_id === approvalCaseId) {
+              approvalButtons.push(button);
+              button.disabled = true;
+            }
+          } catch (_) {}
+        });
+        (async function () {
+          try {
+            if (!canvasChat || !approvalCaseId || composer.args.case_id !== approvalCaseId) {
+              throw new Error("Case changed");
+            }
+            var approvalEnvelope = await syncCanvasControls(approvalCaseId);
+            if (composer.args.case_id !== approvalCaseId ||
+                !approvalCanvasRoot || approvalCanvasRoot.dataset.workspaceCaseId !== approvalCaseId) {
+              throw new Error("Case changed");
+            }
+            var approvalMessages = approvalEnvelope.data.presentation.messages;
+            var projectedApprovals = Array.isArray(approvalMessages)
+              ? approvalMessages.flatMap(function (message) {
+                return Array.isArray(message.actions) ? message.actions : [];
+              }).filter(function (candidate) {
+                return candidate.action_id === "beescan_sqli_approval" &&
+                  candidate.disabled === false &&
+                  candidate.args &&
+                  candidate.args.case_id === approvalCaseId &&
+                  candidate.args.run_id === action.args.run_id &&
+                  candidate.args.decision === action.args.decision &&
+                  candidate.args.revision === String(approvalEnvelope.data.revision);
+              })
+              : [];
+            var expiredApproval = Array.isArray(approvalMessages)
+              ? approvalMessages.flatMap(function (message) {
+                return Array.isArray(message.actions) ? message.actions : [];
+              }).find(function (candidate) {
+                return candidate.action_id === "beescan_sqli_approval" &&
+                  candidate.disabled === true &&
+                  candidate.args &&
+                  candidate.args.case_id === approvalCaseId &&
+                  candidate.args.run_id === action.args.run_id &&
+                  candidate.args.decision === action.args.decision &&
+                  /expired|истек/i.test(candidate.label || "");
+              })
+              : null;
+            if (expiredApproval) {
+              notice.className = "alert alert-warning mt-2";
+              notice.setAttribute("role", "status");
+              notice.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                ? "Срок разрешения SQLi истёк. Продолжите исследование в текущем Case для нового разрешения."
+                : "The SQLi approval expired. Continue the investigation in this Case to request a new approval.";
+              return;
+            }
+            if (projectedApprovals.length !== 1) {
+              var changedApproval = new Error("SQLi approval action changed");
+              changedApproval.code = "case_conflict";
+              throw changedApproval;
+            }
+            var freshApproval = projectedApprovals[0];
+            approvalButtons = [];
+            workspace.querySelectorAll("[data-chat-action]").forEach(function (button) {
+              try {
+                var candidate = JSON.parse(button.getAttribute("data-chat-action"));
+                if (candidate.action_id === "beescan_sqli_approval" &&
+                    candidate.args.case_id === approvalCaseId &&
+                    candidate.args.run_id === action.args.run_id &&
+                    candidate.args.decision === action.args.decision) {
+                  approvalButtons.push(button);
+                  button.disabled = true;
+                }
+              } catch (_) {}
+            });
+            var response = await requestBoundedAction(
+              "execute",
+              { action_id: freshApproval.action_id, payload: freshApproval.args },
+              document.documentElement.lang,
+              function () { approvalPostStarted = true; }
+            );
+            if (response.ok !== true) {
+              var refusal = new Error((response.error || {}).message || "Action refused");
+              refusal.code = (response.error || {}).code;
+              approvalRefused = true;
+              throw refusal;
+            }
+            if (disposed) return;
+            approvalAcknowledged = true;
+            acceptedSqlApprovalCaseId = approvalCaseId;
+            acceptedSqlApprovalRunId = response.data && typeof response.data.run_id === "string"
+              ? response.data.run_id
+              : null;
+            waitingActionCaseId = approvalCaseId;
+            waitingActionMessageId = null;
+            waitingActionRunId = acceptedSqlApprovalRunId;
+            waitingActionLifecycleSeen = false;
+            awaitingSqlApprovalRunId = response.data && typeof response.data.run_id === "string"
+              ? response.data.run_id
+              : null;
+            notice.textContent = "";
+            setCanvasWaiting("processing");
+            setPolling({
+              href: canvasControlsHref(approvalCaseId),
+              interval_ms: 250,
+              max_attempts: 300
+            });
+          } catch (error) {
+            if (disposed) return;
+            if (isCaseUpdatingRead(error)) {
+              notice.textContent = "";
+              if (approvalAcknowledged) {
+                setPolling({
+                  href: canvasControlsHref(approvalCaseId),
+                  interval_ms: 250,
+                  max_attempts: 300
+                });
+              } else {
+                refreshWorkspace(new URL(window.location.href), "replace", null, false, {
+                  top: 0,
+                  nearEnd: true,
+                  anchor: null
+                });
+              }
+              return;
+            }
+            if (approvalRefused && error && error.status === 409) {
+              offerReadRetry(
+                error,
+                function () { return syncCanvasControls(approvalCaseId); },
+                document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                  ? "Сервер отклонил Allow при обновлении Case. Повторите чтение; Allow не будет отправлен снова."
+                  : "The server refused Allow while updating the Case. Retry reading; Allow will not be sent again."
+              );
+              return;
+            }
+            var retryableApprovalRead = !Number.isInteger(error && error.status) ||
+              error.status >= 500 || error.status === 409 && error.code === "case_updating";
+            if (approvalAcknowledged && retryableApprovalRead) {
+              notice.textContent = "";
+              setPolling({
+                href: canvasControlsHref(approvalCaseId),
+                interval_ms: 250,
+                max_attempts: 300
+              });
+              return;
+            }
+            if (!approvalRefused && approvalPostStarted && retryableApprovalRead) {
+              offerReadRetry(
+                error,
+                function () { return syncCanvasControls(approvalCaseId); },
+                document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                  ? approvalAcknowledged
+                    ? "Разрешение принято. Case ещё обновляется; повторите только чтение, без повторного Allow."
+                    : "Ответ разрешения не подтверждён. Повторите только чтение; Allow не будет отправлен снова."
+                  : approvalAcknowledged
+                    ? "Approval was accepted. The Case is still updating; retry reading only, without another Allow."
+                    : "The approval response is unconfirmed. Retry reading only; Allow will not be sent again."
+              );
+            } else {
+              notice.className = "alert alert-danger mt-2";
+              notice.setAttribute("role", "alert");
+              notice.textContent = actionFailure(error);
+              try { await syncCanvasControls(approvalCaseId); } catch (_) {}
+              var refreshedApproval = currentControl(action);
+              approvalButtons.forEach(function (button) {
+                if (!button.isConnected) return;
+                if (refreshedApproval && !refreshedApproval.disabled) {
+                  button.setAttribute("data-chat-action", JSON.stringify(refreshedApproval));
+                  button.disabled = false;
+                }
+              });
+            }
+          } finally {
+            sqliApprovalInFlight = false;
+          }
+        })();
         return;
       }
       var container = workspace.querySelector("[data-chat-forms]");
@@ -2667,6 +3161,23 @@
           modalControl.hide();
           if (action.action_id === "beescan_idor_result_reveal" && canvasChat) {
             try { await syncCanvasControls(action.args.case_id); } catch (_) {}
+          }
+          if (action.action_id === "beescan_sqli_approval" && canvasChat) {
+            var approvalReadError = null;
+            try { await syncCanvasControls(action.args.case_id); } catch (readError) {
+              approvalReadError = readError;
+            }
+            if (isCaseUpdatingRead(approvalReadError)) {
+              // The active Case projection poll will read the new revision.
+            } else if (approvalReadError && approvalReadError.code !== "stale_canvas_controls") {
+              offerReadRetry(
+                approvalReadError,
+                function () { return syncCanvasControls(action.args.case_id); },
+                document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+                  ? "Разрешение принято. Состояние проверки обновляется; повторите только чтение."
+                  : "Approval was accepted. Verification state is updating; retry reading only."
+              );
+            }
           }
           actionResult(action, response, true, trigger);
         } catch (error) {
@@ -2912,7 +3423,40 @@
       var incomingById = new Map(incoming.map(function (node) {
         return [node.dataset.messageId, node];
       }));
+      var authoritativeExecutionRuns = new Set(incoming.filter(function (node) {
+        return node.dataset.messageType === "execution" && node.dataset.runId;
+      }).map(function (node) { return node.dataset.runId; }));
+      var incomingOrder = new Map(incoming.map(function (node, index) {
+        return [node.dataset.messageId, index];
+      }));
+      var completedSources = new Set(incoming.filter(function (node) {
+        return node.dataset.messageSource &&
+          ["answer", "investigation", "refused", "result"].indexOf(node.dataset.messageType) !== -1;
+      }).map(function (node) { return node.dataset.messageSource; }));
+      var terminalExecutionSources = new Set(incoming.filter(function (node) {
+        return node.dataset.messageType === "execution" &&
+          node.dataset.messageTerminal === "true" && node.dataset.messageSource;
+      }).map(function (node) { return node.dataset.messageSource; }));
+      var activeExecutionSources = new Set(incoming.filter(function (node) {
+        return node.dataset.messageType === "execution" &&
+          node.dataset.messageTerminal !== "true" && node.dataset.messageSource;
+      }).map(function (node) { return node.dataset.messageSource; }));
       var merged = previous.map(function (node) {
+        if (node.dataset.messageType === "publication_error" &&
+            completedSources.has(node.dataset.messageSource) &&
+            !incomingById.has(node.dataset.messageId)) return null;
+        if (node.dataset.messageType === "execution" &&
+            node.dataset.messageTerminal !== "true" &&
+            (terminalExecutionSources.has(node.dataset.messageSource) ||
+              activeExecutionSources.has(node.dataset.messageSource)) &&
+            !incomingById.has(node.dataset.messageId)) return null;
+        if (node.dataset.messageType === "execution" &&
+            node.dataset.messageTerminal !== "true" &&
+            completedSources.has(node.dataset.messageSource) &&
+            !authoritativeExecutionRuns.has(node.dataset.runId)) return null;
+        if (node.dataset.messageType === "execution" &&
+            node.dataset.runId && authoritativeExecutionRuns.has(node.dataset.runId) &&
+            !incomingById.has(node.dataset.messageId)) return null;
         var replacement = incomingById.get(node.dataset.messageId);
         if (replacement) {
           incomingById.delete(node.dataset.messageId);
@@ -2926,8 +3470,20 @@
         incomingById.delete(node.dataset.messageId);
         return true;
       });
-      if (prepend) merged = additions.concat(merged);
-      else merged = merged.concat(additions);
+      merged = merged.filter(Boolean).concat(additions);
+      var stableOrder = new Map(merged.map(function (node, index) {
+        return [node.dataset.messageId, index];
+      }));
+      merged.sort(function (left, right) {
+        var leftRevision = Number(left.dataset.messageSequenceRevision);
+        var rightRevision = Number(right.dataset.messageSequenceRevision);
+        if (Number.isSafeInteger(leftRevision) && Number.isSafeInteger(rightRevision) &&
+            leftRevision !== rightRevision) return leftRevision - rightRevision;
+        var leftOrder = incomingOrder.get(left.dataset.messageId);
+        var rightOrder = incomingOrder.get(right.dataset.messageId);
+        if (leftOrder != null && rightOrder != null) return leftOrder - rightOrder;
+        return stableOrder.get(left.dataset.messageId) - stableOrder.get(right.dataset.messageId);
+      });
       Array.from(root.querySelectorAll(":scope > [data-chat-pending]")).forEach(function (node) {
         merged.push(node.cloneNode(true));
       });
@@ -3075,6 +3631,20 @@
     }, { passive: true, capture: true });
     function renderMessages(messages, appendOnly, totalCount, prependOlder, allowAdjacentHistory) {
       if (!Array.isArray(messages) || messages.length > 100) throw new Error("Invalid messages");
+      if (deferredSummaryCaseId !== composer.args.case_id) {
+        deferredSummaryTimers.forEach(function (deferredTimer) {
+          clearTimeout(deferredTimer);
+        });
+        deferredSummaryTimers.clear();
+        deferredResultTimers.forEach(function (deferredTimer) {
+          clearTimeout(deferredTimer);
+        });
+        deferredResultTimers.clear();
+        deferredSummaryCaseId = composer.args.case_id;
+        releasedSummaryKeys.clear();
+        releasedResultKeys.clear();
+        latestCanvasProjection = null;
+      }
       if (composer.args.case_id !== unreadCaseId) {
         unreadMessageIds.clear();
         unreadCaseId = composer.args.case_id;
@@ -3085,9 +3655,97 @@
           ? { text: "", timestamp: "", ...message }
           : message;
       });
+      var resultRunIds = new Set(messages.filter(function (message) {
+        return message && message.kind === "result" && message.terminal === true;
+      }).map(function (message) { return message.run_id || message.source; }));
+      var terminalExecutionRunIds = new Set(messages.filter(function (message) {
+        return message && message.kind === "execution" && message.terminal === true;
+      }).map(function (message) { return message.run_id || message.source; }));
+      var activeExecutionRunIds = new Set(messages.filter(function (message) {
+        return message && message.kind === "execution" && message.terminal !== true;
+      }).map(function (message) { return message.run_id || message.source; }));
+      var liveActionRunIds = new Set();
+      if (waitingActionCaseId === composer.args.case_id) {
+        if (waitingActionRunId) liveActionRunIds.add(waitingActionRunId);
+        if (waitingActionMessageId) {
+          messages.forEach(function (message) {
+            if (message && message.source_message_id === waitingActionMessageId) {
+              var runId = message.run_id || message.source;
+              if (typeof runId === "string") liveActionRunIds.add(runId);
+            }
+          });
+        }
+      }
+      var deferredResultRunIds = new Set();
+      messages = messages.filter(function (message) {
+        if (!message || message.kind !== "result" || message.terminal !== true) return true;
+        var runId = message.run_id || message.source;
+        if (!terminalExecutionRunIds.has(runId)) {
+          if (!activeExecutionRunIds.has(runId)) return true;
+          deferredResultRunIds.add(runId);
+          return false;
+        }
+        if (appendOnly === false || !liveActionRunIds.has(runId)) return true;
+        var resultKey = composer.args.case_id + "\0" + runId + "\0" + message.id;
+        if (releasedResultKeys.has(resultKey)) return true;
+        deferredResultRunIds.add(runId);
+        if (!deferredResultTimers.has(resultKey)) {
+          var deferredResultCaseId = composer.args.case_id;
+          deferredResultTimers.set(resultKey, setTimeout(function () {
+            deferredResultTimers.delete(resultKey);
+            if (disposed || !workspace.isConnected ||
+                composer.args.case_id !== deferredResultCaseId) return;
+            releasedResultKeys.add(resultKey);
+            if (releasedResultKeys.size > 100) {
+              releasedResultKeys.delete(releasedResultKeys.values().next().value);
+            }
+            var projection = latestCanvasProjection;
+            if (projection && projection.caseId === deferredResultCaseId) {
+              renderMessages(projection.messages, true, projection.messageCount);
+            }
+          }, 180));
+        }
+        return false;
+      });
+      var deferredSummaryRunIds = new Set();
+      if (appendOnly !== false) {
+        liveActionRunIds.forEach(function (runId) {
+          deferredSummaryRunIds.add(runId);
+        });
+      }
+      var deferredSummary = messages.find(function (message) {
+        return message && message.type === "investigation" &&
+          deferredSummaryRunIds.has(message.source);
+      });
+      var deferredSummaryRequest = null;
+      if (deferredSummary) {
+        var nextSummaryKey = composer.args.case_id + "\0" + deferredSummary.source +
+          "\0" + deferredSummary.id;
+        if (!releasedSummaryKeys.has(nextSummaryKey)) {
+          messages = messages.filter(function (message) {
+            return message.id !== deferredSummary.id;
+          });
+          if (resultRunIds.has(deferredSummary.source) &&
+              !deferredResultRunIds.has(deferredSummary.source) &&
+              !deferredSummaryTimers.has(nextSummaryKey)) {
+            var summaryResult = messages.find(function (message) {
+              return message && message.kind === "result" &&
+                message.terminal === true &&
+                (message.run_id || message.source) === deferredSummary.source;
+            });
+            if (summaryResult) {
+              deferredSummaryRequest = {
+                key: nextSummaryKey,
+                caseId: composer.args.case_id,
+                resultId: summaryResult.id
+              };
+            }
+          }
+        }
+      }
       var seen = new Set(), total = 0;
       messages.forEach(function (message) {
-        if (!message || typeof message.id !== "string" || !message.id || message.id.length > 128 || seen.has(message.id) || !["operator", "host", "assistant"].includes(message.sender) || typeof message.name !== "string" || message.name.length > 256 || typeof message.text !== "string" || message.text.length > 4096 || typeof message.status !== "string" || message.status.length > 80 || typeof message.timestamp !== "string" || message.timestamp.length > 40) throw new Error("Invalid message");
+        if (!message || typeof message.id !== "string" || !message.id || message.id.length > 128 || seen.has(message.id) || !["operator", "host", "assistant"].includes(message.sender) || typeof message.name !== "string" || message.name.length > 256 || typeof message.text !== "string" || message.text.length > 4096 || typeof message.status !== "string" || message.status.length > 80 || typeof message.timestamp !== "string" || message.timestamp.length > 40 || message.sequence_revision != null && (!Number.isSafeInteger(message.sequence_revision) || message.sequence_revision < 1)) throw new Error("Invalid message");
         if (message.details != null && (typeof message.details !== "string" || message.details.length > 4096 || typeof message.details_label !== "string" || message.details_label.length > 256)) throw new Error("Invalid message details");
         if (message.links != null && (!Array.isArray(message.links) || message.links.length > 8)) throw new Error("Invalid message links");
         (message.links || []).forEach(function (link) { if (!link || typeof link.label !== "string" || link.label.length > 256) throw new Error("Invalid message link"); safeUrl(link.href); });
@@ -3105,6 +3763,23 @@
       var previousCount = Number(workspace.dataset.chatMessageCount || 0);
       var count = Number.isInteger(totalCount) && totalCount >= 0 ? totalCount : previousCount;
       var root = workspace.querySelector("[data-chat-messages]");
+      function scheduleSummaryReveal(request) {
+        if (!request || deferredSummaryTimers.has(request.key) ||
+            releasedSummaryKeys.has(request.key) ||
+            !Array.from(root.children).some(function (node) {
+              return node.dataset.messageId === request.resultId;
+            })) return;
+        deferredSummaryTimers.set(request.key, setTimeout(function () {
+          deferredSummaryTimers.delete(request.key);
+          if (disposed || !workspace.isConnected ||
+              composer.args.case_id !== request.caseId) return;
+          releasedSummaryKeys.add(request.key);
+          var projection = latestCanvasProjection;
+          if (projection && projection.caseId === request.caseId) {
+            renderMessages(projection.messages, true, projection.messageCount);
+          }
+        }, 5000));
+      }
       var existingIds = new Set(Array.from(root.querySelectorAll(":scope > [data-message-id]"), function (node) {
         return node.dataset.messageId;
       }));
@@ -3127,10 +3802,11 @@
       if (next === fingerprint) {
         var unchangedNotice = workspace.querySelector("[data-chat-new-messages]");
         if (unchangedNotice) {
-          if (!isLatestMessagePage() || isLatestMessageRead(viewport)) unchangedNotice.hidden = true;
+          if (isLatestMessagePage() && isLatestMessageRead(viewport)) unchangedNotice.hidden = true;
           else if (hasNewMessages || hasUnreadVisibleMessages) unchangedNotice.hidden = false;
         }
         workspace.dataset.chatMessageCount = String(count);
+        scheduleSummaryReveal(deferredSummaryRequest);
         return;
       }
       var expandedDetails = new Set();
@@ -3142,6 +3818,12 @@
         bubble.className = "chat-bubble" + (message.sender === "operator" ? " chat-bubble-me" : "");
         bubble.id = "chat-message-" + message.id;
         bubble.setAttribute("data-message-id", message.id);
+        bubble.dataset.messageSender = message.sender;
+        if (Number.isSafeInteger(message.sequence_revision) && message.sequence_revision > 0) {
+          bubble.dataset.messageSequenceRevision = String(message.sequence_revision);
+        }
+        bubble.dataset.messageType = typeof message.type === "string" ? message.type : "";
+        bubble.dataset.messageSource = typeof message.source === "string" ? message.source : "";
         title.className = "chat-bubble-title"; author.className = "chat-bubble-author";
         author.textContent = message.name; if (!conversational) title.append(author);
         if (message.timestamp) { var date = document.createElement("time"); date.className = "chat-bubble-date"; date.setAttribute("datetime", message.timestamp); date.textContent = message.timestamp; localTime(date); title.append(date); }
@@ -3166,6 +3848,7 @@
       var focusedCard = focused && focused.matches("[data-chat-inspect], .beeui-result-card") && focused.closest("[data-message-id]");
       cardTooltips(root, true);
       root.replaceChildren.apply(root, appendOnly === false ? nodes : mergeMessageNodes(root, nodes, prependOlder === true));
+      scheduleSummaryReveal(deferredSummaryRequest);
       cardTooltips(root, false);
       if (focusedCard && !inspection.active()) {
         var card = nodes.find(function (node) { return node.dataset.messageId === focusedCard.dataset.messageId; });
@@ -3178,7 +3861,7 @@
       var newMessages = workspace.querySelector("[data-chat-new-messages]");
       if (newMessages) {
         var unread = !newMessages.hidden;
-        newMessages.hidden = !isLatestMessagePage() || isLatestMessageRead(viewport) ||
+        newMessages.hidden = (isLatestMessagePage() && isLatestMessageRead(viewport)) ||
           (!hasNewMessages && !hasUnreadVisibleMessages && !unread);
       }
       workspace.dataset.chatMessageCount = String(count);
@@ -3273,6 +3956,13 @@
         target.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
         historyCursor = page === null ? null : Number(page);
         window.history.pushState({}, "", target.href);
+        if (page === null) {
+          var latestScroll = workspace.querySelector(".beeui-chat-messages");
+          if (latestScroll) latestScroll.scrollTop = latestScroll.scrollHeight;
+          var latestNotice = workspace.querySelector("[data-chat-new-messages]");
+          if (latestNotice) latestNotice.hidden = true;
+          unreadMessageIds.clear();
+        }
         setSubmitDisabled(false);
       } catch (historyError) {
         if (pageTabRevision === pageTabState.version) setSubmitDisabled(false);
@@ -3371,6 +4061,12 @@
     async function poll(generation) {
       if (generation !== pollGeneration || !refresh || !workspace.isConnected || controller.signal.aborted) return;
       if (attempts >= refresh.max_attempts) {
+        if (canvasChat && composer.args.case_id && !terminal) {
+          notice.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+            ? "Автоматическое чтение Case исчерпало лимит попыток. Последняя подтверждённая проекция сохранена; доступно повторное чтение."
+            : "Automatic Case reading reached its retry limit. The last confirmed projection is preserved; reading can be retried.";
+          notice.dataset.canvasSyncError = "true";
+        }
         setCanvasWaiting("");
         return;
       }
@@ -3378,12 +4074,13 @@
       attempts += 1;
       var pageContext = capturePageContext(composer.args.case_id);
       var timedOut = false;
+      var timeoutError = null;
       var deadline = setTimeout(function () {
         timedOut = true;
-        var timeoutError = new Error("Workspace request timed out");
+        timeoutError = new Error("Workspace request timed out");
         timeoutError.code = "request_timeout";
-        offerReadRetry(timeoutError, function () { return syncCanvasControls(composer.args.case_id); });
         controller.abort();
+        controller = new AbortController();
       }, 15000);
       try {
         var pollUrl = safeUrl(refresh.href);
@@ -3406,14 +4103,10 @@
         }
         if (!data || typeof data.state !== "string" || data.state.length > 80 || typeof data.complete !== "boolean" || !Number.isInteger(data.message_count) || data.message_count < 0 || !Array.isArray(data.values) || data.values.length > 12) throw new Error("Invalid workspace projection");
         var canvasRoot = canvasChat && canvasChat.closest("[data-canvas-workspace]");
-        if (canvasRoot && typeof envelope.data.display_title === "string" && envelope.data.display_title.length <= 160) {
+        if (canvasRoot && data.canvas_header && canvasRoot.beeuiRefreshCaseHeader) {
           var caseTitle = canvasRoot.querySelector("[data-workspace-case-title]");
-          if (caseTitle && caseTitle.textContent !== envelope.data.display_title) {
-            if (canvasRoot.beeuiRefreshCaseHeader) {
-              caseTitle.disabled = true;
-              caseTitle.setAttribute("aria-busy", "true");
-              canvasRoot.beeuiRefreshCaseHeader();
-            }
+          if (caseTitle && (caseTitle.textContent !== data.canvas_header.title || caseTitle.dataset.workspaceTitleVersion !== data.canvas_header.version)) {
+            canvasRoot.beeuiRefreshCaseHeader(data.canvas_header);
           }
         }
         if (graphSection && data.canvas_graph) {
@@ -3433,6 +4126,11 @@
         var visiblePage = new URL(window.location.href).searchParams.get("message_page");
         if (visiblePage === null) {
           renderMessages(data.messages, true, data.message_count);
+          latestCanvasProjection = {
+            caseId: composer.args.case_id,
+            messages: data.messages,
+            messageCount: data.message_count
+          };
           renderMessagePagination(data.message_pagination);
         }
         setCanvasWaiting(data.complete ? "" : "processing");
@@ -3461,8 +4159,33 @@
         var activeHistory = workspace.querySelector("[aria-current=page] [data-history-status]");
         if (activeHistory) activeHistory.textContent = data.state;
         failures = 0;
+        var awaitingTerminalConversation = false;
+        if (waitingActionCaseId === composer.args.case_id) {
+          var terminalActionExecution = data.messages.find(function (message) {
+            if (!message || !(message.kind === "execution" && message.terminal === true)) {
+              return false;
+            }
+            return waitingActionRunId &&
+              (message.run_id === waitingActionRunId || message.source === waitingActionRunId) ||
+              waitingActionMessageId &&
+              message.source_message_id === waitingActionMessageId;
+          });
+          if (terminalActionExecution) {
+            var terminalActionRunId = terminalActionExecution.run_id ||
+              terminalActionExecution.source;
+            awaitingTerminalConversation = !data.messages.some(function (message) {
+              return message &&
+                ["investigation", "refused", "publication_error"].includes(message.type) &&
+                message.source === terminalActionRunId;
+            });
+          }
+        }
+        if (data.complete && awaitingTerminalConversation) {
+          setCanvasWaiting("");
+          schedulePoll(generation);
+          return;
+        }
         if (data.complete) {
-          terminal = true;
           notice.textContent = "";
           if (canvasChat && composer.args.case_id) {
             beginControlsSync(); setSubmitDisabled(true);
@@ -3471,6 +4194,14 @@
               manualReadRetries = 0;
             }
             catch (controlError) {
+              var retryableTerminalRead = !controlError || !Number.isInteger(controlError.status) ||
+                controlError.status >= 500 ||
+                controlError.status === 409 && controlError.code === "case_updating";
+              if (retryableTerminalRead) {
+                setCanvasWaiting("processing");
+                schedulePoll(generation);
+                return;
+              }
               if (!controlError || controlError.code !== "stale_canvas_controls") {
                 offerReadRetry(controlError, function () { return syncCanvasControls(composer.args.case_id); });
               }
@@ -3480,37 +4211,79 @@
               if (!disposed && workspace.isConnected) setSubmitDisabled(false);
             }
           } else finishPolling();
+          terminal = true;
           return;
         }
         manualReadRetries = 0;
         notice.textContent = "";
       } catch (error) {
+        if (timedOut && generation === pollGeneration && refresh) {
+          failures += 1;
+          if (attempts < refresh.max_attempts) {
+            setCanvasWaiting("processing");
+            schedulePoll(generation);
+            return;
+          }
+          setCanvasWaiting("");
+          offerReadRetry(timeoutError || error, function () {
+            return syncCanvasControls(composer.args.case_id);
+          });
+          return;
+        }
         if (controller.signal.aborted || generation !== pollGeneration) {
-          if (timedOut) setCanvasWaiting("");
           return;
         }
         if (!isCurrentPageContext(pageContext)) {
           schedulePoll(generation);
           return;
         }
-        setCanvasWaiting("");
         if (canvasChat && composer.args.case_id &&
             (error.code === "case_updating" || error.status === 409)) {
+          setCanvasWaiting("processing");
           try {
             await syncCanvasControls(composer.args.case_id);
           } catch (readError) {
-            if (!readError || readError.code !== "stale_canvas_controls") {
+            var retryableControlRead = !readError || !Number.isInteger(readError.status) ||
+              readError.status >= 500 ||
+              readError.status === 409 && readError.code === "case_updating";
+            if (retryableControlRead) {
+              schedulePoll(generation);
+              return;
+            }
+            if (readError.code !== "stale_canvas_controls") {
+              setCanvasWaiting("");
               offerReadRetry(readError, function () { return syncCanvasControls(composer.args.case_id); });
             }
           }
+          schedulePoll(generation);
           return;
         }
-        if (++failures >= 5) {
+        failures += 1;
+        var transientPollRead = !error.status || error.status >= 500 ||
+          error.status === 409 && error.code === "case_updating";
+        if (failures >= 5) {
+          if (transientPollRead && attempts < refresh.max_attempts) {
+            notice.textContent = "";
+            delete notice.dataset.canvasSyncError;
+            setCanvasWaiting("processing");
+            schedulePoll(generation);
+            return;
+          }
+          setCanvasWaiting("");
           offerReadRetry(error, function () { return syncCanvasControls(composer.args.case_id); });
           return;
         }
-        notice.textContent = labels.read_failed || labels.result_failed || "The saved Case could not be read yet. No action was sent.";
-        notice.dataset.canvasSyncError = "true";
+        if (transientPollRead) {
+          notice.textContent = "";
+          delete notice.dataset.canvasSyncError;
+          setCanvasWaiting("processing");
+        } else {
+          setCanvasWaiting("");
+          offerReadRetry(error, function () {
+            return syncCanvasControls(composer.args.case_id);
+          });
+          return;
+        }
       } finally { clearTimeout(deadline); }
       schedulePoll(generation);
     }
@@ -3561,7 +4334,7 @@
     document.addEventListener("compositionstart", trackCompositionStart, true);
     document.addEventListener("compositionend", trackCompositionEnd, true);
     document.addEventListener("keydown", submitOnEnter, true);
-    form.addEventListener("submit", function (event) {
+    form.addEventListener("submit", async function (event) {
       event.preventDefault();
       if (submit.disabled || composer.disabled || syncingControls) {
         var reason = composer.disabled ? "composer_disabled"
@@ -3590,12 +4363,61 @@
         } else { form.reportValidity(); notice.textContent = invalid ? invalid.validationMessage : labels.failed; }
         return;
       }
+      var currentUrl = new URL(window.location.href);
+      var controlsPreflighted = false;
+      if (canvasChat && currentUrl.searchParams.has("message_page") && composer.args.case_id) {
+        var historicalCaseId = composer.args.case_id;
+        setSubmitDisabled(true);
+        try {
+          await syncCanvasControls(historicalCaseId);
+        } catch (readError) {
+          notice.textContent = readError.code === "case_updating"
+            ? (document.documentElement.lang.toLowerCase().indexOf("ru") === 0
+              ? "Состояние Case обновляется. Повторите отправку после обновления."
+              : "The Case is updating. Retry after it refreshes.")
+            : labels.failed;
+          setSubmitDisabled(false);
+          return;
+        }
+        if (disposed || composer.args.case_id !== historicalCaseId ||
+            new URL(window.location.href).searchParams.get("run_id") !== historicalCaseId) {
+          setSubmitDisabled(false);
+          return;
+        }
+        controlsPreflighted = true;
+        setSubmitDisabled(false);
+      }
+      waitingActionCaseId = null;
+      waitingActionMessageId = null;
+      waitingActionRunId = null;
+      waitingActionLifecycleSeen = false;
+      if (canvasChat && composer.args.case_id && !controlsPreflighted) {
+        setSubmitDisabled(true);
+        setCanvasWaiting("sending");
+        try {
+          await syncCanvasControls(composer.args.case_id);
+        } catch (preflightError) {
+          setCanvasWaiting("");
+          setSubmitDisabled(false);
+          if (!preflightError || preflightError.code !== "stale_canvas_controls") {
+            offerReadRetry(preflightError, function () {
+              return syncCanvasControls(composer.args.case_id);
+            });
+          }
+          return;
+        }
+        if (disposed || !workspace.isConnected || !canvasChat ||
+            new URL(window.location.href).searchParams.get("run_id") !== composer.args.case_id) {
+          setCanvasWaiting("");
+          setSubmitDisabled(false);
+          return;
+        }
+      }
       var submittedUrl = new URL(window.location.href);
       var submittedScroll = workspace.querySelector(".beeui-chat-messages");
       var submittedViewport = captureChatViewport(submittedScroll);
-      var submittedAtHistoryBottom = Boolean(submittedScroll) &&
-        submittedScroll.scrollHeight - submittedScroll.scrollTop - submittedScroll.clientHeight < 48;
       setSubmitDisabled(true);
+      acceptedActionCaseId = null;
       setCanvasWaiting("sending");
       clearTimeout(timer);
       controller.abort();
@@ -3635,11 +4457,7 @@
         pendingBody.textContent = composer.redact_pending && mayCarrySecret(sentMessage)
           ? (labels.pending || "Pending")
           : sentMessage;
-        var sendStatus = document.createElement("span");
-        sendStatus.className = "chat-bubble-send-status small text-secondary";
-        sendStatus.setAttribute("aria-live", "polite");
-        sendStatus.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0 ? "Отправка…" : "Sending…";
-        pendingBubble.append(pendingBody, sendStatus);
+        pendingBubble.append(pendingBody);
         var scroll = workspace.querySelector(".beeui-chat-messages");
         var viewport = captureChatViewport(scroll);
         workspace.querySelector("[data-chat-messages]").append(pendingBubble);
@@ -3655,24 +4473,7 @@
         messageInput.dispatchEvent(new Event("input", { bubbles: true }));
         pageTabDrafts.delete(pageTabsDraftKey(workspace.closest("[data-beeui-page-tabs-surface]") || workspace, pageTabState.currentUrl));
       }
-      var actionRequest = Promise.resolve();
-      if (canvasChat && currentCaseId) {
-        beginControlsSync();
-        actionRequest = syncCanvasControls(currentCaseId).then(function () {
-          var canvasRoot = workspace.closest("[data-canvas-workspace]");
-          if (!canvasRoot || canvasRoot.dataset.workspaceCaseId !== currentCaseId || composer.args.case_id !== currentCaseId) {
-            var changed = new Error("Case changed");
-            changed.code = "case_changed";
-            throw changed;
-          }
-          payload = Object.assign({}, composer.args, fieldValues);
-          setSubmitDisabled(true);
-        }).finally(function () {
-          endControlsSync();
-          setSubmitDisabled(true);
-        });
-      }
-      actionRequest.then(function () {
+      Promise.resolve().then(function () {
         return requestBoundedAction("execute", { action_id: actionId, payload: payload }, document.documentElement.lang, function () { postAttempted = true; });
       }).then(async function (response) {
         if (disposed) return;
@@ -3681,22 +4482,32 @@
           rejected.code = response.error && response.error.code;
           throw rejected;
         }
-        var latestHistoryUrl = null;
-        if (canvasChat && currentCaseId && submittedUrl.searchParams.has("message_page") &&
-            submittedAtHistoryBottom) {
-          latestHistoryUrl = new URL(submittedUrl.href);
-          latestHistoryUrl.searchParams.delete("message_page");
-          window.history.pushState({}, "", latestHistoryUrl.href);
-          historyCursor = null;
-        }
-        setCanvasWaiting("processing");
+        acceptedActionCaseId = currentCaseId;
         var acceptedMessage = response.data && response.data.accepted_message;
+        var acceptedMessageType = response.data && response.data.accepted_message_type;
+        waitingActionCaseId = currentCaseId;
+        waitingActionMessageId = response.data && typeof response.data.accepted_message_id === "string"
+          ? response.data.accepted_message_id
+          : null;
+        waitingActionRunId = null;
+        waitingActionLifecycleSeen = false;
+        if (new URL(window.location.href).searchParams.has("message_page")) {
+          var acceptedOnHistoryPage = workspace.querySelector("[data-chat-new-messages]");
+          if (acceptedOnHistoryPage) acceptedOnHistoryPage.hidden = false;
+        }
+        if (acceptedMessageType === "investigation_request") setCanvasWaiting("starting");
+        else setCanvasWaiting("processing");
         var acceptedPending = activePendingBubbles();
         if (acceptedPending.length && typeof acceptedMessage === "string" && acceptedMessage.length <= 2048) {
           acceptedPending.forEach(function (bubble) {
             bubble.querySelector(".chat-bubble-body").textContent = acceptedMessage;
-            var pendingStatus = bubble.querySelector(".chat-bubble-send-status");
-            if (pendingStatus) pendingStatus.remove();
+          var acceptedMessageId = response.data && response.data.accepted_message_id;
+          if (typeof acceptedMessageId === "string" && /^[0-9a-f]{32}$/.test(acceptedMessageId) &&
+              acceptedMessageType === "investigation_request") {
+            bubble.id = "chat-message-" + acceptedMessageId;
+            bubble.setAttribute("data-message-id", acceptedMessageId);
+            bubble.dataset.messageType = acceptedMessageType;
+          }
             bubble.removeAttribute("data-chat-pending");
             bubble.removeAttribute("data-chat-pending-id");
           });
@@ -3708,47 +4519,57 @@
           url.searchParams.set(composer.navigate.param, value);
           if (canvasChat) {
             var changedCase = composer.args[composer.navigate.result_key] !== value;
+            if (changedCase) {
+              refreshWorkspace(url, "push", null, true);
+              return;
+            }
             beginControlsSync(); setSubmitDisabled(true);
             syncCanvasControls(value).then(function () {
-              if (changedCase) refreshWorkspace(url, "push", null, true);
-              else {
-                window.history.pushState({}, "", url.href);
-                if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
-              }
+              window.history.pushState({}, "", url.href);
             }).catch(function (error) {
-              if (!error || error.code !== "stale_canvas_controls") {
+              if (isCaseUpdatingRead(error)) {
+                return;
+              } else if (!error || error.code !== "stale_canvas_controls") {
                 offerReadRetry(error, function () { return syncCanvasControls(value); });
               }
-              if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
             }).finally(function () {
               endControlsSync();
               setSubmitDisabled(false);
             });
           } else refreshWorkspace(url, "push");
         } else {
-          if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
           if (canvasChat && currentCaseId) {
             var controlsSynced = false;
+            var caseReadPending = false;
             beginControlsSync();
             setSubmitDisabled(true);
             try {
               await syncCanvasControls(currentCaseId);
               controlsSynced = true;
             } catch (readError) {
-              if (!readError || readError.code !== "stale_canvas_controls") {
+              if (isCaseUpdatingRead(readError)) {
+                caseReadPending = true;
+              } else if (readError && readError.code === "stale_canvas_controls" &&
+                  composer.args.case_id === currentCaseId &&
+                  new URL(window.location.href).searchParams.get("run_id") === currentCaseId) {
+                caseReadPending = true;
+              } else if (!Number.isInteger(readError && readError.status) || readError.status >= 500) {
+                caseReadPending = true;
+              } else if (!readError || readError.code !== "stale_canvas_controls") {
                 offerReadRetry(readError, function () { return syncCanvasControls(currentCaseId); });
               }
             } finally {
               endControlsSync();
               if (!disposed && workspace.isConnected) setSubmitDisabled(false);
             }
-            if (controlsSynced && latestHistoryUrl &&
-                !disposed && workspace.isConnected) {
-              refreshWorkspace(latestHistoryUrl, "replace", null, false, {
-                top: 0,
-                nearEnd: true,
-                anchor: null
-              });
+            if (submittedUrl.searchParams.has("message_page")) {
+              var unreadAfterHistorySend = workspace.querySelector("[data-chat-new-messages]");
+              if (unreadAfterHistorySend) unreadAfterHistorySend.hidden = false;
+            }
+            if ((controlsSynced || caseReadPending) && !disposed && workspace.isConnected) {
+              if (!submittedUrl.searchParams.has("message_page")) {
+                refreshWorkspace(submittedUrl, "replace", null, false, submittedViewport);
+              }
             }
           } else {
             refreshWorkspace(submittedUrl, "none", null, false, submittedViewport);
@@ -3795,7 +4616,6 @@
           return;
         }
         setCanvasWaiting("");
-        if (headerWorkspace && headerWorkspace.beeuiRefreshCaseHeader) headerWorkspace.beeuiRefreshCaseHeader();
         var definitelyRejected = error && [
           "input_not_saved",
           "login_approval_required",
@@ -3970,8 +4790,17 @@
       disposed = true;
       if (closeContextModal) closeContextModal();
       clearTimeout(timer);
+      deferredSummaryTimers.forEach(function (deferredTimer) {
+        clearTimeout(deferredTimer);
+      });
+      deferredSummaryTimers.clear();
+      deferredResultTimers.forEach(function (deferredTimer) {
+        clearTimeout(deferredTimer);
+      });
+      deferredResultTimers.clear();
       controller.abort();
       inspection.cancel();
+      delete workspace.beeuiOpenExecutionInspector;
       cardTooltips(workspace, true);
       document.removeEventListener("compositionstart", trackCompositionStart, true);
       document.removeEventListener("compositionend", trackCompositionEnd, true);
@@ -3982,6 +4811,14 @@
     if (refresh) {
       pollGeneration += 1;
       poll(pollGeneration);
+    } else if (canvasChat && composer.args.case_id) {
+      syncCanvasControls(composer.args.case_id).catch(function (error) {
+        if (isCaseUpdatingRead(error)) {
+          return;
+        } else if (!error || error.code !== "stale_canvas_controls") {
+          offerReadRetry(error, function () { return syncCanvasControls(composer.args.case_id); });
+        }
+      });
     }
   }
 
@@ -4175,21 +5012,8 @@
       }
       createCase();
     });
-    if (bootstrap) {
-      if (createButton && !keepEmptyAfterDelete) createCase();
-      return;
-    }
-    var chat = workspace.querySelector("[data-canvas-chat]");
-    var cleanupChat = chat && initCanvasChat(chat);
-    var panels = workspace.querySelector("[data-workspace-panels]");
-    var tools = Array.from(workspace.querySelectorAll("[data-workspace-tool]"));
-    var pendingRename;
-    var caseMenu = workspace.querySelector("[data-workspace-case-menu]");
     var closeRowOverlay = null;
-    workspace.addEventListener("click", function (event) {
-      var toggle = event.target.closest("[data-workspace-row-toggle]");
-      if (!toggle || !workspace.contains(toggle)) return;
-      event.preventDefault(); event.stopPropagation();
+    function openRowOverlay(toggle, root) {
       if (closeRowOverlay) {
         var same = toggle.getAttribute("aria-expanded") === "true";
         closeRowOverlay();
@@ -4231,15 +5055,177 @@
       window.addEventListener("keydown", function (keyEvent) {
         if (keyEvent.key === "Escape") { keyEvent.preventDefault(); keyEvent.stopImmediatePropagation(); close(); }
       }, { signal: listeners.signal, capture: true });
-      var scrollList = workspace.querySelector("[data-workspace-case-list]");
+      var scrollList = root.querySelector("[data-workspace-case-list]");
       var listTop = scrollList && scrollList.scrollTop, scrollX = window.scrollX, scrollY = window.scrollY;
       window.addEventListener("scroll", function (scrollEvent) {
         if ((scrollEvent.target === scrollList && scrollList.scrollTop !== listTop) || window.scrollX !== scrollX || window.scrollY !== scrollY) close();
       }, { signal: listeners.signal, capture: true });
       window.addEventListener("resize", function () { close(); }, options);
       window.addEventListener("pagehide", function () { close(false); }, options);
-      observer = new MutationObserver(function () { if (!workspace.isConnected || !parent.isConnected) close(false); });
+      observer = new MutationObserver(function () { if (!root.isConnected || !parent.isConnected) close(false); });
       observer.observe(document.body, { childList: true, subtree: true });
+    }
+    if (bootstrap) {
+      var launcherList = workspace.querySelector("[data-workspace-case-list]");
+      var launcherSearch = workspace.querySelector("[data-workspace-case-search]");
+      var launcherStatus = workspace.querySelector("[data-workspace-cases-status]");
+      var launcherRetry = workspace.querySelector("[data-workspace-cases-retry]");
+      if (launcherList && launcherSearch && launcherList.dataset.workspaceCasesHref) {
+        var launcherCursor = null, launcherQuery = "", launcherGeneration = 0, launcherPending = false, launcherRestart = false, launcherTimer = null;
+        async function loadLauncherCases(reset, retryCount) {
+          if (launcherPending) { if (reset) launcherRestart = true; return; }
+          if (!reset && !launcherCursor) return;
+          var generation = launcherGeneration, requestedQuery = launcherQuery;
+          launcherPending = true;
+          if (launcherStatus) launcherStatus.textContent = document.documentElement.lang === "ru" ? "Загрузка Cases…" : "Loading Cases…";
+          if (launcherRetry) launcherRetry.hidden = true;
+          try {
+            var url = new URL(messageUrl(launcherList.dataset.workspaceCasesHref));
+            url.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
+            if (requestedQuery) url.searchParams.set("q", requestedQuery);
+            if (!reset && launcherCursor) url.searchParams.set("cursor", launcherCursor);
+            var response = await fetch(url.href, { credentials: "same-origin", cache: "no-store", redirect: "error" });
+            var envelope = await boundedJson(response);
+            if (!envelope.ok || !envelope.data || !Array.isArray(envelope.data.items) || envelope.data.items.length > 10) throw new Error("Cases unavailable");
+            if (!workspace.isConnected || generation !== launcherGeneration) return;
+            var fragment = document.createDocumentFragment();
+            envelope.data.items.forEach(function (item) {
+              if (!item || typeof item.id !== "string" || typeof item.title !== "string" || typeof item.href !== "string") throw new Error("Invalid Case");
+              var destination = new URL(messageUrl(item.href));
+              if (destination.origin !== window.location.origin || destination.searchParams.get("run_id") !== item.id) throw new Error("Invalid Case link");
+              var row = document.createElement("div"), link = document.createElement("a"), title = document.createElement("span"), meta = document.createElement("small");
+              row.className = "list-group-item d-flex gap-2 align-items-center";
+              row.dataset.workspaceCaseItem = item.id;
+              row.dataset.caseSearch = (item.title + " " + item.id + " " + (item.status || "")).toLocaleLowerCase();
+              link.className = "text-reset text-decoration-none flex-fill text-truncate";
+              link.href = destination.href;
+              title.dataset.workspaceRowTitle = "";
+              title.textContent = item.title;
+              meta.className = "text-secondary";
+              meta.dataset.workspaceCaseMeta = "";
+              meta.textContent = " " + (item.short_id || item.id.slice(-8)) + " · " + (item.status || "");
+              link.append(title, meta);
+              row.append(link);
+              if (item.rename && item.rename.disabled !== true) {
+                var actions = document.createElement("div"), toggle = document.createElement("button"), menu = document.createElement("div"), rename = document.createElement("button"), deletion = document.createElement("button");
+                actions.className = "dropdown beeui-workspace-row-actions";
+                toggle.className = "btn btn-sm btn-icon btn-ghost-secondary";
+                toggle.type = "button"; toggle.dataset.workspaceRowToggle = "";
+                toggle.setAttribute("aria-expanded", "false");
+                toggle.setAttribute("aria-label", (document.documentElement.lang === "ru" ? "Действия: " : "Actions: ") + item.title);
+                toggle.innerHTML = '<i class="ti ti-dots" aria-hidden="true"></i>';
+                menu.className = "dropdown-menu dropdown-menu-end";
+                rename.className = "dropdown-item"; rename.type = "button";
+                rename.dataset.workspaceRename = JSON.stringify(item.rename);
+                rename.textContent = item.rename.label || (document.documentElement.lang === "ru" ? "Переименовать" : "Rename");
+                deletion.className = "dropdown-item text-danger"; deletion.type = "button";
+                deletion.textContent = document.documentElement.lang === "ru" ? "Удалить" : "Delete";
+                if (item.delete) deletion.dataset.workspaceDelete = JSON.stringify(item.delete);
+                else deletion.disabled = true;
+                menu.append(rename, deletion); actions.append(toggle, menu); row.append(actions);
+              }
+              fragment.append(row);
+            });
+            if (reset) launcherList.replaceChildren(fragment); else launcherList.append(fragment);
+            launcherCursor = envelope.data.next_cursor;
+            launcherList.dataset.casesReady = "true";
+            if (launcherStatus) launcherStatus.textContent = launcherList.children.length
+              ? ""
+              : (document.documentElement.lang === "ru" ? "Cases не найдены." : "No Cases found.");
+          } catch (error) {
+            if (error.name !== "AbortError" && generation === launcherGeneration) {
+              if ((retryCount || 0) < 2) {
+                await new Promise(function (resolve) { setTimeout(resolve, 200 * ((retryCount || 0) + 1)); });
+                launcherPending = false;
+                return loadLauncherCases(reset, (retryCount || 0) + 1);
+              }
+              if (launcherStatus) launcherStatus.textContent = document.documentElement.lang === "ru" ? "Не удалось загрузить Cases." : "Could not load Cases.";
+              if (launcherRetry) launcherRetry.hidden = false;
+              launcherList.setAttribute("aria-label", document.documentElement.lang === "ru" ? "Не удалось загрузить Cases." : "Could not load Cases.");
+            }
+          } finally {
+            launcherPending = false;
+            if (launcherRestart) { launcherRestart = false; loadLauncherCases(true, 0); }
+          }
+        }
+        launcherSearch.addEventListener("input", function () {
+          launcherGeneration += 1;
+          launcherQuery = launcherSearch.value.trim();
+          launcherCursor = null;
+          launcherRestart = false;
+          clearTimeout(launcherTimer);
+          launcherTimer = setTimeout(function () { loadLauncherCases(true, 0); }, 250);
+        });
+        if (launcherRetry) launcherRetry.addEventListener("click", function () { loadLauncherCases(true, 0); });
+        launcherList.addEventListener("scroll", function () {
+          if (launcherList.scrollTop + launcherList.clientHeight >= launcherList.scrollHeight - 32) loadLauncherCases(false, 0);
+        });
+        launcherList.addEventListener("click", function (event) {
+          var toggle = event.target.closest("[data-workspace-row-toggle]");
+          if (toggle && launcherList.contains(toggle)) {
+            event.preventDefault(); event.stopPropagation();
+            openRowOverlay(toggle, workspace);
+            return;
+          }
+          var deletion = event.target.closest("[data-workspace-delete]");
+          if (deletion && launcherList.contains(deletion)) {
+            event.preventDefault(); event.stopPropagation();
+            try {
+              var deleteAction = JSON.parse(deletion.dataset.workspaceDelete);
+              var deleteId = deleteAction.args.case_id;
+              showBoundedActionModal(Object.assign({}, deleteAction, { flow: "direct_execute" }), deletion, function (response) {
+                if (!response.ok || !response.data || response.data.deleted !== true || response.data.case_id !== deleteId) throw new Error("Delete refused");
+                var row = launcherList.querySelector('[data-workspace-case-item="' + deleteId + '"]');
+                if (row) row.remove();
+                if (launcherStatus && !launcherList.children.length) launcherStatus.textContent = document.documentElement.lang === "ru" ? "Cases не найдены." : "No Cases found.";
+              });
+            } catch (_) {}
+            return;
+          }
+          var rename = event.target.closest("[data-workspace-rename]");
+          if (rename && launcherList.contains(rename)) {
+            event.preventDefault(); event.stopPropagation();
+            try {
+              var action = JSON.parse(rename.dataset.workspaceRename);
+              showBoundedActionModal(Object.assign({}, action, { flow: "direct_execute" }), rename, function (response) {
+                var saved = response && response.data;
+                if (!response.ok || !saved || saved.case_id !== action.args.case_id || typeof saved.title !== "string" || typeof saved.nonce !== "string") throw new Error("Rename refused");
+                var row = rename.closest("[data-workspace-case-item]");
+                if (!row) throw new Error("Case row unavailable");
+                row.querySelector("[data-workspace-row-title]").textContent = saved.title;
+                row.dataset.caseSearch = (saved.title + " " + saved.case_id + " " + (row.querySelector("[data-workspace-case-meta]").textContent || "")).toLocaleLowerCase();
+                var updated = Object.assign({}, action, {
+                  args: Object.assign({}, action.args, { nonce: saved.nonce }),
+                  fields: [Object.assign({}, action.fields[0], { value: saved.title })]
+                });
+                rename.dataset.workspaceRename = JSON.stringify(updated);
+                var del = row.querySelector("[data-workspace-delete]");
+                if (del) {
+                  var deleteAction = JSON.parse(del.dataset.workspaceDelete);
+                  deleteAction.args.nonce = saved.nonce;
+                  del.dataset.workspaceDelete = JSON.stringify(deleteAction);
+                }
+                var toggle = row.querySelector("[data-workspace-row-toggle]");
+                if (toggle) toggle.setAttribute("aria-label", (document.documentElement.lang === "ru" ? "Действия: " : "Actions: ") + saved.title);
+              });
+            } catch (_) {}
+          }
+        });
+        loadLauncherCases(true, 0);
+      }
+      return;
+    }
+    var chat = workspace.querySelector("[data-canvas-chat]");
+    var cleanupChat = chat && initCanvasChat(chat);
+    var panels = workspace.querySelector("[data-workspace-panels]");
+    var tools = Array.from(workspace.querySelectorAll("[data-workspace-tool]"));
+    var pendingRename;
+    var caseMenu = workspace.querySelector("[data-workspace-case-menu]");
+    workspace.addEventListener("click", function (event) {
+      var toggle = event.target.closest("[data-workspace-row-toggle]");
+      if (!toggle || !workspace.contains(toggle)) return;
+      event.preventDefault(); event.stopPropagation();
+      openRowOverlay(toggle, workspace);
     }, true);
     workspace.addEventListener("click", function (event) {
       var trigger = event.target.closest("[data-workspace-case-item] a, [data-workspace-new-case], [data-workspace-rename], [data-workspace-delete]");
@@ -4269,6 +5255,7 @@
     var networkController = new AbortController();
     var networkGeneration = 0;
     var networkTimer = 0;
+    var networkReadFailures = 0;
     var panelGeneration = 0;
     var panelController = new AbortController();
     if (window.tabler && window.tabler.Tooltip) {
@@ -4300,6 +5287,12 @@
       var response = await fetch(url.href, { credentials: "same-origin", cache: "no-store", redirect: "error" });
       var envelope = await boundedJson(response);
       var header = envelope && envelope.ok === true && envelope.data && envelope.data.presentation && envelope.data.presentation.canvas_header;
+      if (!response.ok || !envelope || envelope.ok !== true) {
+        var failure = new Error("Case header unavailable");
+        failure.status = response.status;
+        failure.code = envelope && envelope.error && envelope.error.code;
+        throw failure;
+      }
       var title = workspace.querySelector("[data-workspace-title-rename]");
       var expectedRename = title && JSON.parse(title.dataset.workspaceTitleRename);
       if (!header || header.case_id !== caseId || typeof header.title !== "string" || header.title.length > 160 || !/^[0-9a-f]{64}$/.test(header.version) || !header.rename || !expectedRename || header.rename.action_id !== expectedRename.action_id || !header.rename.args || header.rename.args.case_id !== caseId || !Array.isArray(header.rename.fields) || !header.rename.fields[0] || header.rename.fields[0].value !== header.title) throw new Error("Case header unavailable");
@@ -4335,7 +5328,7 @@
         }),
       };
     }
-    workspace.beeuiRefreshCaseHeader = async function () {
+    workspace.beeuiRefreshCaseHeader = async function (projectedHeader) {
       var generation = ++headerGeneration;
       var caseId = activeCaseId();
       var title = workspace.querySelector("[data-workspace-case-title]");
@@ -4343,7 +5336,17 @@
       title.disabled = true;
       title.setAttribute("aria-busy", "true");
       try {
-        var header = await readCaseHeader(caseId);
+        var header = projectedHeader || await readCaseHeader(caseId);
+        var currentRename = null;
+        try { currentRename = JSON.parse(title.dataset.workspaceTitleRename); } catch (_) {}
+        if (!header || header.case_id !== caseId || typeof header.title !== "string" || header.title.length > 160 ||
+            !/^[0-9a-f]{64}$/.test(header.version) || !header.rename || !header.rename.args ||
+            header.rename.args.case_id !== caseId || !Array.isArray(header.rename.fields) ||
+            typeof header.rename.action_id !== "string" ||
+            currentRename && header.rename.action_id !== currentRename.action_id ||
+            !header.rename.fields[0] || header.rename.fields[0].value !== header.title) {
+          throw new Error("Case header unavailable");
+        }
         if (!workspace.isConnected || generation !== headerGeneration || activeCaseId() !== caseId) return;
         title.textContent = header.title;
         title.dataset.workspaceTitleRename = JSON.stringify(header.rename);
@@ -4371,12 +5374,17 @@
         title.removeAttribute("aria-busy");
         var message = workspace.querySelector("[data-chat-notice]");
         if (message && ["Не удалось обновить заголовок кейса. Обновите страницу.", "Could not refresh the Case header. Reload the page."].includes(message.textContent)) message.textContent = "";
-      } catch (_) {
+      } catch (error) {
         if (workspace.isConnected && generation === headerGeneration && activeCaseId() === caseId) {
-          title.disabled = true;
+          title.disabled = currentRename ? currentRename.disabled === true : true;
           title.removeAttribute("aria-busy");
-          var notice = workspace.querySelector("[data-chat-notice]");
-          if (notice) notice.textContent = document.documentElement.lang === "ru" ? "Не удалось обновить заголовок кейса. Обновите страницу." : "Could not refresh the Case header. Reload the page.";
+          var errorBox = workspace.querySelector("[data-workspace-case-error]");
+          if (errorBox && !(error && error.code === "case_updating")) {
+            errorBox.hidden = false;
+            errorBox.textContent = document.documentElement.lang === "ru"
+              ? "Не удалось проверить заголовок кейса. Повторите действие позже."
+              : "Could not verify the Case header. Retry the action later.";
+          }
         }
       }
     };
@@ -4420,25 +5428,80 @@
       grid.replaceChildren(items);
     }
     function renderCanvasResults(projection) {
-      if (!Array.isArray(projection) || projection.length > 4) throw new Error("Invalid Results projection");
+      function invalidProjection(message) {
+        var error = new Error(message);
+        error.code = "invalid_results_projection";
+        return error;
+      }
+      if (!Array.isArray(projection) || projection.length > 4) throw invalidProjection("Invalid Results projection");
       var panel = sections.find(function (section) { return section.dataset.workspacePanel === "results"; });
       var content = panel && panel.querySelector(":scope > .card-body");
-      if (!content) throw new Error("Results panel unavailable");
+      if (!content) {
+        var unavailable = new Error("Results panel unavailable");
+        unavailable.code = "results_panel_unavailable";
+        throw unavailable;
+      }
       var cards = document.createDocumentFragment();
       projection.forEach(function (group) {
-        if (!group || typeof group.title !== "string" || !Array.isArray(group.items) || group.items.length > 32) throw new Error("Invalid Results group");
+        if (!group || typeof group.title !== "string" || !Array.isArray(group.items) || group.items.length > 32) throw invalidProjection("Invalid Results group");
         var card = document.createElement("div"), header = document.createElement("div"), title = document.createElement("h3"), list = document.createElement("div");
         card.className = "card"; header.className = "card-header"; title.className = "card-title"; title.textContent = group.title; header.append(title);
         list.className = "list-group list-group-flush";
         group.items.forEach(function (item) {
-          if (!item || typeof item.label !== "string") throw new Error("Invalid Results item");
+          if (!item || typeof item.label !== "string" || item.label.length > 256) throw invalidProjection("Invalid Results item");
           var row = document.createElement("div"); row.className = "list-group-item";
+          var href = null;
           if (typeof item.href === "string") {
-            var href = messageUrl(item.href);
-            if (href.origin !== window.location.origin || !href.pathname.startsWith("/beescan")) throw new Error("Invalid Results link");
+            try { href = messageUrl(item.href); } catch (_) { throw invalidProjection("Invalid Results navigation link"); }
+            var routePrefix = (document.body.getAttribute("data-beeui-route-prefix") || "").replace(/\/$/, "");
+            var beescanPath = routePrefix + "/beescan";
+            if (href.origin !== window.location.origin ||
+                href.pathname !== beescanPath && !href.pathname.startsWith(beescanPath + "/")) {
+              throw invalidProjection("Invalid Results navigation link");
+            }
+          }
+          var inspectorHref = null;
+          if (item.inspector_href != null || item.inspector_id != null) {
+            if (typeof item.inspector_href !== "string" ||
+                typeof item.inspector_id !== "string" ||
+                !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(item.inspector_id)) {
+              throw invalidProjection("Invalid Results Inspector reference");
+            }
+            try { inspectorHref = messageUrl(item.inspector_href); }
+            catch (_) { throw invalidProjection("Invalid Results Inspector reference"); }
+            var inspectorPrefix = (document.body.getAttribute("data-beeui-route-prefix") || "").replace(/\/$/, "");
+            var inspectorParams = inspectorHref.searchParams;
+            if (inspectorHref.origin !== window.location.origin ||
+                !inspectorHref.pathname.startsWith(inspectorPrefix + "/api/") ||
+                !inspectorHref.pathname.endsWith("/execution") ||
+                inspectorParams.getAll("case_id").length !== 1 ||
+                inspectorParams.get("case_id") !== activeCaseId() ||
+                inspectorParams.getAll("run_id").length !== 1 ||
+                !/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(inspectorParams.get("run_id") || "") ||
+                inspectorParams.getAll("execution_id").length !== 1 ||
+                !/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(inspectorParams.get("execution_id") || "") ||
+                inspectorParams.getAll("lang").length !== 1 ||
+                !["en", "ru"].includes(inspectorParams.get("lang"))) {
+              throw invalidProjection("Invalid Results Inspector reference");
+            }
+          }
+          if (href) {
             var link = document.createElement("a"); link.href = href.pathname + href.search + href.hash; link.className = "text-reset text-decoration-none d-block"; link.textContent = item.label; row.append(link);
           } else {
             var text = document.createElement("span"); text.className = "text-secondary"; text.textContent = item.label; row.append(text);
+          }
+          if (inspectorHref) {
+            var inspect = document.createElement("button");
+            inspect.type = "button";
+            inspect.className = "btn btn-sm btn-outline-secondary mt-2";
+            inspect.textContent = document.documentElement.lang.toLowerCase().indexOf("ru") === 0 ? "Инспектор" : "Inspector";
+            inspect.addEventListener("click", function () {
+              var chat = workspace.querySelector("[data-beeui-chat]");
+              if (chat && typeof chat.beeuiOpenExecutionInspector === "function") {
+                chat.beeuiOpenExecutionInspector({ id: item.inspector_id, title: item.label, href: inspectorHref.href }, inspect);
+              }
+            });
+            row.append(inspect);
           }
           list.append(row);
         });
@@ -4450,24 +5513,81 @@
       stopPanelRefresh();
       var generation = panelGeneration;
       if (!caseId) return;
+      var response;
+      var envelope;
+      var error = null;
+      var retryDelays = [100, 250, 500, 1000, 1500];
       try {
-        var response;
-        for (var attempt = 0; attempt < 5; attempt += 1) {
-          response = await fetch(canvasPanelUrl(caseId, panel), {
-            credentials: "same-origin", cache: "no-store", redirect: "error",
-            signal: panelController.signal
-          });
-          if (response.status !== 409 || attempt === 4) break;
-          await new Promise(function (resolve) { setTimeout(resolve, 100); });
+        for (var attempt = 0; attempt < retryDelays.length; attempt += 1) {
+          try {
+            response = await fetch(canvasPanelUrl(caseId, panel), {
+              credentials: "same-origin", cache: "no-store", redirect: "error",
+              signal: panelController.signal
+            });
+          } catch (requestError) {
+            if (requestError.name !== "AbortError" && !requestError.code) {
+              requestError.code = "canvas_panel_request_failed";
+            }
+            throw requestError;
+          }
+          envelope = await boundedJson(response);
+          var caseUpdating = response.status === 409 && envelope && envelope.error &&
+            envelope.error.code === "case_updating";
+          if (!caseUpdating || attempt === retryDelays.length - 1) break;
+          await new Promise(function (resolve) { setTimeout(resolve, retryDelays[attempt]); });
         }
-        var envelope = await boundedJson(response);
         var data = envelope && envelope.data;
-        if (!response.ok || envelope.ok !== true || !data || data.case_id !== caseId || !Number.isInteger(data.revision) || !data.presentation) throw new Error("Canvas panel unavailable");
+        if (!response.ok || !envelope || envelope.ok !== true) {
+          error = new Error("Canvas panel API refused");
+          error.status = response.status;
+          error.code = envelope && envelope.error && envelope.error.code || "canvas_panel_api_refused";
+          throw error;
+        }
+        if (!data || data.case_id !== caseId || !Number.isInteger(data.revision) || !data.presentation) {
+          error = new Error("Invalid Canvas panel projection");
+          error.code = "invalid_canvas_panel_response";
+          throw error;
+        }
         if (!workspace.isConnected || activeCaseId() !== caseId || active !== panel || generation !== panelGeneration) return;
+        var target = sections.find(function (section) { return section.dataset.workspacePanel === panel; });
+        if (target) {
+          delete target.dataset.canvasReadError;
+          target.querySelector("[data-canvas-panel-read-error]")?.remove();
+        }
         if (panel === "overview") renderCanvasOverview(data.presentation.canvas_overview);
-        else renderCanvasResults(data.presentation.canvas_results);
-      } catch (error) {
-        if (error.name !== "AbortError") console.warn("BeeUI Canvas panel refresh unavailable");
+        else {
+          try {
+            renderCanvasResults(data.presentation.canvas_results);
+          } catch (renderError) {
+            if (!renderError.code) renderError.code = "results_render_failed";
+            throw renderError;
+          }
+        }
+      } catch (readError) {
+        error = error || readError;
+        if (error.name === "AbortError" || !workspace.isConnected || activeCaseId() !== caseId || active !== panel || generation !== panelGeneration) return;
+        var target = sections.find(function (section) { return section.dataset.workspacePanel === panel; });
+        if (target && !(error.status === 409 && error.code === "case_updating")) {
+          target.dataset.canvasReadError = String(error.status || 0) + ":" + (error.code || "canvas_read_failed");
+          var notice = target.querySelector("[data-canvas-panel-read-error]");
+          if (!notice) {
+            notice = document.createElement("p");
+            notice.className = "alert alert-danger m-3";
+            notice.setAttribute("role", "alert");
+            notice.dataset.canvasPanelReadError = "";
+            target.querySelector(":scope > .card-body")?.prepend(notice);
+          }
+          var diagnostic = Number.isInteger(error.status)
+            ? "HTTP " + error.status + ", " + (error.code || "http_error")
+            : (error.code === "canvas_panel_request_failed"
+              ? "API request: canvas_panel_request_failed"
+            : (error.code === "invalid_results_projection" || error.code === "invalid_canvas_panel_response"
+              ? "projection: " + error.code
+              : "render: " + (error.code || "panel_render_failed")));
+          if (notice) notice.textContent = document.documentElement.lang === "ru"
+            ? "Не удалось обновить панель (" + diagnostic + "). Последние подтверждённые данные сохранены."
+            : "Could not refresh this panel (" + diagnostic + "). The last confirmed data is preserved.";
+        }
       }
     }
     function renderNetworkRows(projection) {
@@ -4475,6 +5595,9 @@
       var panel = sections.find(function (section) {
         return section.dataset.workspacePanel === "network";
       });
+      var feedback = panel && panel.querySelector("[data-workspace-network-feedback]");
+      var status = feedback && feedback.querySelector("[data-workspace-network-status]");
+      var retry = feedback && feedback.querySelector("[data-workspace-network-retry]");
       var body = panel && panel.querySelector("tbody");
       if (!body && panel) {
         var table = document.createElement("table"), head = document.createElement("thead"), row = document.createElement("tr");
@@ -4490,6 +5613,17 @@
       if (!body) throw new Error("Network table unavailable");
       var description = panel.querySelector('[data-beeui-table-description]');
       if (description && typeof projection.description === "string") description.textContent = projection.description;
+      if (status) {
+        delete status.dataset.networkReadError;
+        delete status.dataset.networkReadUrl;
+        delete status.dataset.networkReadContentType;
+        delete status.dataset.networkReadException;
+        status.textContent = projection.rows.length
+          ? ""
+          : (projection.description || (document.documentElement.lang === "ru" ? "Нет HTTP-наблюдений." : "No HTTP observations."));
+        status.hidden = projection.rows.length > 0;
+      }
+      if (retry) retry.hidden = true;
       var fingerprint = JSON.stringify(projection.rows);
       if (body.dataset.networkFingerprint === fingerprint) return;
       var rows = document.createDocumentFragment();
@@ -4510,19 +5644,93 @@
     }
     async function refreshNetwork(caseId, generation) {
       if (!caseId || active !== "network" || generation !== networkGeneration || !workspace.isConnected) return;
+      var retryDelays = [100, 250, 500, 1000, 1500];
+      var error = null;
       try {
-        var response = await fetch(networkUrl(caseId), {
-          credentials: "same-origin", cache: "no-store", redirect: "error",
-          signal: networkController.signal
-        });
-        var envelope = await boundedJson(response);
-        var projection = envelope.ok === true && envelope.data && envelope.data.presentation && envelope.data.presentation.canvas_network;
-        if (activeCaseId() !== caseId || generation !== networkGeneration) return;
-        renderNetworkRows(projection);
-      } catch (error) {
-        if (error.name !== "AbortError") console.warn("BeeUI Network refresh unavailable");
+        for (var attempt = 0; attempt < retryDelays.length; attempt += 1) {
+          var attemptController = new AbortController();
+          var networkTimedOut = false;
+          var abortNetworkAttempt = function () { attemptController.abort(); };
+          networkController.signal.addEventListener("abort", abortNetworkAttempt, { once: true });
+          var requestTimeout = window.setTimeout(function () {
+            networkTimedOut = true;
+            attemptController.abort();
+          }, 10000);
+          try {
+            var requestUrl = networkUrl(caseId);
+            var response = await fetch(requestUrl, {
+              credentials: "same-origin", cache: "no-store", redirect: "error",
+              signal: attemptController.signal
+            });
+            var contentType = response.headers.get("content-type") || "";
+            var envelope;
+            try {
+              envelope = await boundedJson(response);
+            } catch (parseError) {
+              parseError.status = response.status;
+              parseError.contentType = contentType;
+              throw parseError;
+            }
+            var projection = envelope && envelope.ok === true && envelope.data &&
+              envelope.data.presentation && envelope.data.presentation.canvas_network;
+            if (!response.ok || !projection) {
+              var readError = new Error("Network projection unavailable");
+              readError.status = response.status;
+              readError.contentType = contentType;
+              readError.code = envelope && envelope.error && envelope.error.code;
+              if (!readError.code && !projection) readError.code = "network_projection_unavailable";
+              throw readError;
+            }
+            if (activeCaseId() !== caseId || generation !== networkGeneration) return;
+            renderNetworkRows(projection);
+            networkReadFailures = 0;
+            error = null;
+            break;
+          } catch (readError) {
+            if (networkTimedOut) {
+              readError.status = 0;
+              readError.code = "network_read_timeout";
+              readError.name = "NetworkTimeoutError";
+            }
+            error = readError;
+            var transientRead = !readError.status || readError.status >= 500 ||
+              readError.status === 409 && readError.code === "case_updating";
+            if (readError.name === "AbortError" || !transientRead ||
+                attempt === retryDelays.length - 1) throw readError;
+            await new Promise(function (resolve) { setTimeout(resolve, retryDelays[attempt]); });
+          } finally {
+            clearTimeout(requestTimeout);
+            networkController.signal.removeEventListener("abort", abortNetworkAttempt);
+          }
+        }
+      } catch (readFailure) {
+        error = readFailure;
       }
-      if (active === "network" && generation === networkGeneration && workspace.isConnected) {
+      if (error && error.name !== "AbortError" && activeCaseId() === caseId && generation === networkGeneration) {
+        networkReadFailures += 1;
+        var panel = sections.find(function (section) { return section.dataset.workspacePanel === "network"; });
+        var status = panel && panel.querySelector("[data-workspace-network-status]");
+        var retry = panel && panel.querySelector("[data-workspace-network-retry]");
+        if (status) {
+          status.hidden = false;
+          status.dataset.networkReadError = String(error.status || 0) + ":" + (error.code || "network_read_failed");
+          status.dataset.networkReadUrl = networkUrl(caseId).href;
+          status.dataset.networkReadContentType = error.contentType || "";
+          status.dataset.networkReadBytes = String(error.receivedBytes || error.responseBytes || 0);
+          status.dataset.networkReadException = error.cause && error.cause.name || error.name || "Error";
+          status.textContent = error.status === 409 && error.code === "case_updating"
+            ? (document.documentElement.lang === "ru"
+              ? "Кейс обновляется. Подтверждённые наблюдения сохранены; чтение продолжится автоматически."
+              : "Case is updating. Confirmed observations are preserved; reading will continue automatically.")
+            : (document.documentElement.lang === "ru"
+              ? "Не удалось загрузить HTTP-наблюдения (HTTP " + String(error.status || "?") + ", " + (error.code || "unknown_error") + ")."
+              : "Could not load HTTP observations (HTTP " + String(error.status || "?") + ", " + (error.code || "unknown_error") + ").");
+        }
+        if (retry) retry.hidden = error.status === 409 && error.code === "case_updating";
+      }
+      if (active === "network" && generation === networkGeneration && workspace.isConnected &&
+          (!error || (!error.status || error.status >= 500 ||
+            error.status === 409 && error.code === "case_updating") && networkReadFailures < 5)) {
         networkTimer = window.setTimeout(function () { refreshNetwork(caseId, generation); }, 1000);
       }
     }
@@ -4530,9 +5738,21 @@
       stopNetworkRefresh();
       var caseId = activeCaseId();
       if (!caseId) return;
+      networkReadFailures = 0;
+      var networkPanel = sections.find(function (section) { return section.dataset.workspacePanel === "network"; });
+      var networkStatus = networkPanel && networkPanel.querySelector("[data-workspace-network-status]");
+      var networkRetry = networkPanel && networkPanel.querySelector("[data-workspace-network-retry]");
+      var networkBody = networkPanel && networkPanel.querySelector("tbody");
+      if (networkStatus && !(networkBody && networkBody.dataset.networkFingerprint)) {
+        networkStatus.hidden = false;
+        networkStatus.textContent = document.documentElement.lang === "ru" ? "Загрузка HTTP-наблюдений…" : "Loading HTTP observations…";
+      }
+      if (networkRetry) networkRetry.hidden = true;
       var generation = networkGeneration;
       refreshNetwork(caseId, generation);
     }
+    var networkRetryButton = workspace.querySelector("[data-workspace-network-retry]");
+    if (networkRetryButton) networkRetryButton.addEventListener("click", startNetworkRefresh);
     var resetCases = null;
     function caseChanged() {
       stopNetworkRefresh();
@@ -4860,7 +6080,7 @@
       var pointerOpening = false, hoverTimer = null;
       async function loadCases(reset) {
         var caseId = activeCaseId();
-        if (!list || !caseId || !list.dataset.workspaceCasesHref) return;
+        if (!list || !list.dataset.workspaceCasesHref) return;
         if (casesPending) { if (reset) casesRestart = true; return; }
         if (!reset && (!casesLoaded || casesCursor === null)) return;
         var generation = casesGeneration;
@@ -4869,14 +6089,14 @@
         casesController = new AbortController();
         try {
           var url = new URL(messageUrl(list.dataset.workspaceCasesHref));
-          url.searchParams.set("run_id", caseId);
+          if (caseId) url.searchParams.set("run_id", caseId);
           url.searchParams.set("lang", document.documentElement.lang === "ru" ? "ru" : "en");
           if (requestedQuery) url.searchParams.set("q", requestedQuery);
           if (!reset && casesCursor) url.searchParams.set("cursor", casesCursor);
           var response = await fetch(url.href, { credentials: "same-origin", cache: "no-store", redirect: "error", signal: casesController.signal });
           var envelope = await boundedJson(response);
           if (!envelope.ok || !envelope.data || !Array.isArray(envelope.data.items) || envelope.data.items.length > 10 || (envelope.data.next_cursor !== null && (typeof envelope.data.next_cursor !== "string" || envelope.data.next_cursor.length > 512))) throw new Error("Cases unavailable");
-          if (!workspace.isConnected || activeCaseId() !== caseId || generation !== casesGeneration) return;
+          if (!workspace.isConnected || generation !== casesGeneration) return;
           var fragment = document.createDocumentFragment();
           envelope.data.items.forEach(function (item) {
             if (!item || typeof item.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(item.id) || typeof item.title !== "string" || typeof item.href !== "string") throw new Error("Invalid Case");
@@ -4886,12 +6106,17 @@
             var row = document.createElement("div"), link = document.createElement("a"), title = document.createElement("span");
             row.className = "list-group-item d-flex gap-2 align-items-center";
             row.dataset.workspaceCaseItem = item.id;
-            row.dataset.caseSearch = (item.title + " " + item.id).toLocaleLowerCase();
+            row.dataset.caseSearch = (item.title + " " + item.id + " " + (item.status || "")).toLocaleLowerCase();
             link.className = "text-reset text-decoration-none flex-fill text-truncate";
             link.href = destination.href;
             title.dataset.workspaceRowTitle = "";
             title.textContent = item.title;
             link.append(title);
+            var meta = document.createElement("small");
+            meta.className = "text-secondary";
+            meta.dataset.workspaceCaseMeta = "";
+            meta.textContent = " " + (item.short_id || item.id.slice(-8)) + " · " + (item.status || "");
+            link.append(meta);
             if (item.active) {
               link.setAttribute("aria-current", "page");
               var check = document.createElement("i"); check.className = "ti ti-check ms-1"; check.setAttribute("aria-hidden", "true"); link.append(check);
@@ -5141,11 +6366,39 @@
     pageTabState.controller = controller;
     var options = { credentials: "same-origin", headers: { Accept: "text/html" } };
     if (controller) options.signal = controller.signal;
-    window.fetch(url.href, options).then(function (response) {
-      var responseUrl = new URL(response.url, window.location.href);
-      if (!response.ok || !isSafePageTabUrl(responseUrl)) throw new Error("page_tabs_response");
-      return response.text().then(function (html) { return { html: html, url: responseUrl }; });
-    }).then(function (result) {
+    function fetchPageTabs() {
+      return window.fetch(url.href, options).then(async function (response) {
+        if (response.status === 409 &&
+            /(?:^|\s|;)text\/html(?:\s|;|$)/i.test(response.headers.get("content-type") || "")) {
+          var html = await response.text();
+          if (/(?:Case is updating|Кейс обновляется)/i.test(html)) {
+            var htmlUpdating = new Error("Case update is still in progress");
+            htmlUpdating.status = response.status;
+            htmlUpdating.code = "case_updating";
+            throw htmlUpdating;
+          }
+          var htmlConflict = new Error("page_tabs_response");
+          htmlConflict.status = response.status;
+          throw htmlConflict;
+        }
+        if (response.status === 409 &&
+            /(?:^|\s|;)application\/json(?:\s|;|$)/i.test(response.headers.get("content-type") || "")) {
+          var conflict = await boundedJson(response, true);
+          var conflictError = new Error("page_tabs_response");
+          conflictError.status = response.status;
+          conflictError.code = conflict && conflict.error && conflict.error.code;
+          throw conflictError;
+        }
+        var responseUrl = new URL(response.url, window.location.href);
+        if (!response.ok || !isSafePageTabUrl(responseUrl)) {
+          var responseError = new Error("page_tabs_response");
+          responseError.status = response.status;
+          throw responseError;
+        }
+        return response.text().then(function (html) { return { html: html, url: responseUrl }; });
+      });
+    }
+    fetchPageTabs().then(function (result) {
       if (pageTabState.version !== version || (canReplace && !canReplace())) return;
       if (historyMode !== "push" &&
           (surface.matches("[data-beeui-chat]") || surface.matches("[data-canvas-workspace]"))) {
@@ -5186,7 +6439,31 @@
       if (pageTabState.version !== version || (error && error.name === "AbortError")) return;
       if (canReplace && !canReplace()) return;
       console.error("Progressive navigation failed", error);
-      window.location.assign(url.href);
+      var parent = surface.parentElement;
+      if (!parent || !surface.isConnected) return;
+      parent.querySelectorAll("[data-page-tabs-read-error]").forEach(function (item) { item.remove(); });
+      var ru = document.documentElement.lang.toLowerCase().indexOf("ru") === 0;
+      var notice = document.createElement("div");
+      notice.className = "alert alert-warning mt-2";
+      notice.setAttribute("role", "alert");
+      notice.setAttribute("data-page-tabs-read-error", "");
+      var message = document.createElement("p");
+      message.className = "mb-2";
+      message.textContent = error && error.status === 409 && error.code === "case_updating"
+        ? (ru ? "Кейс ещё обновляется. Текущая страница сохранена; повторите чтение." : "The Case is still updating. The current page is preserved; retry reading.")
+        : error && error.status === 403
+          ? (ru ? "Нет доступа к выбранному кейсу." : "Access to the selected Case was denied.")
+          : (ru ? "Не удалось прочитать выбранный кейс. Текущая страница сохранена; повторите чтение." : "Could not read the selected Case. The current page is preserved; retry reading.");
+      var retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn btn-sm btn-outline-secondary";
+      retry.textContent = ru ? "Повторить чтение" : "Retry reading";
+      retry.addEventListener("click", function () {
+        notice.remove();
+        replacePageTabs(surface, url, historyMode, restored, canReplace);
+      });
+      notice.append(message, retry);
+      surface.insertAdjacentElement("afterend", notice);
     });
   }
 

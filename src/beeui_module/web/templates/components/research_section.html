@@ -106,9 +106,7 @@
                     aria-pressed="false">{{ 'Выбрать' if ru else 'Select' }}</button>
             {% endif %}
             {% if node.href %}<a href="{{ node.href }}">{{ 'Подробнее' if ru else 'Details' }}</a>{% endif %}
-            {% if node.inspector_href %}
-            <button class="btn btn-sm" type="button" data-node-inspect="{{ node.inspector_href }}" data-inspection-id="{{ node.inspector_id }}" data-inspection-context="{{ node.provenance_note or '' }}" aria-haspopup="dialog" hidden>{{ 'Инспектор' if ru else 'Inspector' }}</button>
-            {% endif %}
+            <button class="btn btn-sm" type="button"{% if node.inspector_href %} data-node-inspect="{{ node.inspector_href }}"{% endif %} data-inspection-id="{{ node.inspector_id or node.id }}" data-inspection-context="{{ node.provenance_note or '' }}" aria-haspopup="dialog" hidden>{{ 'Инспектор' if ru else 'Inspector' }}</button>
           </div>
           {% if node.provenance_note %}<span class="small text-secondary d-block mt-1" data-node-provenance>{{ node.provenance_note }}</span>{% endif %}
         </div>

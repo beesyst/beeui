@@ -70,7 +70,18 @@ def _execution(value: Any) -> dict:
             )
         ):
             raise ValueError("Invalid execution progress")
-        progress = {"completed": done, "total": total}
+        progress_tone = progress.get("tone", "blue")
+        if progress_tone not in ("blue", "red"):
+            raise ValueError("Invalid execution progress tone")
+        indeterminate = progress.get("indeterminate", False)
+        if type(indeterminate) is not bool or indeterminate and total is not None:
+            raise ValueError("Invalid execution progress mode")
+        progress = {
+            "completed": done,
+            "total": total,
+            "tone": progress_tone,
+            "indeterminate": indeterminate,
+        }
     metrics = [
         {"label": _text(row.get("label"), 80), "value": _text(row.get("value"), 80)}
         for row in _items(value.get("metrics", []), 8)
@@ -124,6 +135,11 @@ def normalize_messages(value: Any) -> list[dict]:
                     _composer(action, controls=False)
                     for action in _items(item.get("actions", []), 3)
                 ],
+                **(
+                    {"source_message_id": _text(item["source_message_id"], 128)}
+                    if "source_message_id" in item
+                    else {}
+                ),
             }
         )
         kind = item.get("kind")
@@ -133,11 +149,20 @@ def normalize_messages(value: Any) -> list[dict]:
             if timestamp and not _EXECUTION_TIME.fullmatch(timestamp):
                 raise ValueError("Invalid execution timestamp")
             card = _execution(item.get(kind))
+            terminal = item.get("terminal", kind == "result")
+            if (
+                type(terminal) is not bool
+                or terminal
+                and card["progress"]
+                and card["progress"]["indeterminate"]
+            ):
+                raise ValueError("Invalid execution terminal progress")
             if kind == "result":
-                if card["progress"] is not None or card["inspector_href"] is not None:
+                if card["progress"] is None or card["inspector_href"] is not None:
                     raise ValueError("Result cards require a details link")
                 card["href"] = _link(item["result"].get("href"))
             messages[-1].update({"kind": kind, kind: card})
+            messages[-1]["terminal"] = terminal
         elif item.get("kind") not in (None, "text"):
             raise ValueError("Invalid message kind")
     if sum(len(item["text"]) + len(item["details"]) for item in messages) > 32768:
@@ -326,8 +351,22 @@ def _composer(value: Any, *, controls: bool = True) -> dict:
         raise ValueError("Invalid composer sensitivity")
     result_field = value.get("result_field")
     canvas_safe = value.get("canvas_safe")
+    action_id = value.get("action_id")
+    if action_id == "beescan_sqli_approval" and (
+        set(args) != {"case_id", "run_id", "decision", "revision", "nonce"}
+        or value.get("fields", []) != []
+        or args["decision"] not in {"approve", "reject"}
+        or _ID.fullmatch(args["case_id"]) is None
+        or _ID.fullmatch(args["run_id"]) is None
+        or re.fullmatch(r"[0-9]{1,20}", args["revision"]) is None
+        or not args["nonce"]
+        or canvas_safe is not True
+        or result_field is not None
+        or navigate is not None
+    ):
+        raise ValueError("Invalid SQLi approval action")
     if result_field is not None and (
-        value.get("action_id") != "beescan_idor_result_reveal"
+        action_id != "beescan_idor_result_reveal"
         or result_field != "api_key"
         or canvas_safe is not True
     ):
@@ -335,8 +374,12 @@ def _composer(value: Any, *, controls: bool = True) -> dict:
     if canvas_safe is not None and (
         type(canvas_safe) is not bool
         or canvas_safe is not True
-        or value.get("action_id")
-        not in {"beescan_idor_result_reveal", "beescan_investigate"}
+        or action_id
+        not in {
+            "beescan_idor_result_reveal",
+            "beescan_investigate",
+            "beescan_sqli_approval",
+        }
     ):
         raise ValueError("Invalid canvas-safe action")
     menu = value.get("menu") if controls else None

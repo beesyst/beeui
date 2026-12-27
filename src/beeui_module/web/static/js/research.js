@@ -2,7 +2,7 @@
   "use strict";
 
   function savedGraphPositions(section) {
-    var key = "beeui-graph:" + document.body.dataset.beeuiRoutePrefix + ":" + section.dataset.graphWorkspace;
+    var key = "beeui-graph-user-positions:v1:" + document.body.dataset.beeuiRoutePrefix + ":" + section.dataset.graphWorkspace;
     var saved = new Map();
     try {
       var raw = localStorage.getItem(key);
@@ -37,6 +37,7 @@
       if (Array.isArray(point) && point.length === 2 &&
           point.every(function (value) { return Number.isFinite(value) && Math.abs(value) <= 100000; })) {
         node.position({ x: point[0], y: point[1] });
+        node.data("userPosition", true);
       }
       var button = row.querySelector("[data-graph-select]");
       button.hidden = false;
@@ -48,7 +49,7 @@
     });
     function persistPositions() {
       try {
-        var positions = graph.nodes().filter(function (node) { return !node.data("presentation"); }).map(function (node) {
+        var positions = graph.nodes().filter(function (node) { return !node.data("presentation") && node.data("userPosition") === true; }).map(function (node) {
           var point = node.position();
           return [rows.get(node.id()).dataset.nodePositionKey, [Math.round(point.x), Math.round(point.y)]];
         });
@@ -56,7 +57,10 @@
         localStorage.setItem("beeui-graph:" + document.body.dataset.beeuiRoutePrefix + ":" + section.dataset.graphWorkspace, JSON.stringify(positions));
       } catch (_) {}
     }
-    graph.on("dragfree", "node", persistPositions);
+    graph.on("dragfree", "node", function (event) {
+      event.target.data("userPosition", true);
+      persistPositions();
+    });
     section.beeuiPersistGraphPositions = persistPositions;
     persistPositions();
     function filterNodes() {
@@ -171,7 +175,39 @@
         context = (document.documentElement.lang === "ru" ? "Находка · статус " : "Finding · status ") +
           (row.dataset.nodeStatus || "unavailable") + (context ? ". " + context : "");
       }
-      inspection.open(button.dataset.inspectionId, title, button.dataset.nodeInspect, button, context);
+      var href = button.dataset.nodeInspect || "";
+      var inlineData = href ? null : nodeDetails(row.dataset.graphNode);
+      inspection.open(button.dataset.inspectionId, title, href, button, context, inlineData);
+    }
+
+    function nodeDetails(id) {
+      var node = currentProjection && currentProjection.nodes.find(function (item) { return item.id === id; });
+      if (!node) return { id: id, sections: {} };
+      var ru = document.documentElement.lang.toLowerCase().indexOf("ru") === 0;
+      var unavailable = ru ? "Недоступно" : "Unavailable";
+      var typeLabel = ru ? "Тип" : "Type";
+      var fields = [
+        { label: ru ? "Идентификатор" : "Identifier", value: node.id },
+        { label: typeLabel, value: node.kind + (node.entity_type ? " · " + node.entity_type : "") },
+        { label: ru ? "Статус" : "Status", value: node.status || unavailable },
+        { label: ru ? "Результат проверки" : "Verification outcome", value: node.outcome || unavailable },
+        { label: ru ? "Критичность" : "Severity", value: node.severity || unavailable },
+        { label: ru ? "Состояние ресурса" : "Resource state", value: node.resource_state || unavailable },
+        { label: ru ? "Источники" : "Evidence sources", value: Number.isInteger(node.evidence_count) ? String(node.evidence_count) : unavailable },
+        { label: ru ? "Происхождение" : "Provenance", value: node.provenance_note || unavailable }
+      ];
+      var connections = currentProjection.edges.filter(function (edge) {
+        return (edge.source === id || edge.target === id) && Number.isInteger(edge.evidence_count) && edge.evidence_count > 0;
+      }).map(function (edge) {
+        var otherId = edge.source === id ? edge.target : edge.source;
+        var other = currentProjection.nodes.find(function (item) { return item.id === otherId; });
+        return {
+          label: edge.label || (ru ? "Связь" : "Relationship"),
+          value: (other ? other.label : unavailable) + " · " + edge.evidence_count + (ru ? " подтверждённых источника" : " confirmed sources")
+        };
+      });
+      if (!connections.length) connections.push({ label: ru ? "Подтверждённые связи" : "Confirmed relationships", value: unavailable });
+      return { id: id, sections: { overview: fields, connections: connections } };
     }
 
     section.querySelectorAll("[data-graph-node]").forEach(function (row) {
@@ -579,6 +615,17 @@
         persistViewport();
       });
       var graphFingerprint = "";
+      function topologyKey(projection) {
+        return JSON.stringify({
+          nodes: projection.nodes.map(function (item) { return item.id; }).sort(),
+          edges: projection.edges.map(function (item) {
+            return [item.id, item.source, item.target];
+          }).sort(function (left, right) {
+            return left[0].localeCompare(right[0]);
+          })
+        });
+      }
+      var graphTopologyFingerprint = topologyKey(currentProjection);
       function syncNavigation(projection) {
         var workspace = section.closest("[data-canvas-workspace]");
         var navigation = workspace && workspace.querySelector("[data-workspace-graph-navigation]");
@@ -613,8 +660,8 @@
         var fingerprint = JSON.stringify(projection);
         if (fingerprint === graphFingerprint) return;
         clearPresentation();
-        var previousNodeIds = new Set(graph.nodes().map(function (node) { return node.id(); }));
-        var previousPositions = new Map(graph.nodes().map(function (node) { return [node.id(), node.position()]; }));
+        var nextTopologyFingerprint = topologyKey(projection);
+        var topologyChanged = nextTopologyFingerprint !== graphTopologyFingerprint;
         var ids = new Set(), edges = new Set();
         var graphScope = section.closest("[data-canvas-workspace]") || section;
         var identity = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/;
@@ -745,7 +792,7 @@
               presentationLabel: item.presentation_group_label || ""
             });
             var inspectButton = row.querySelector("[data-node-inspect]");
-            if (item.inspector_href && inspection) {
+            if (inspection) {
               if (!inspectButton) {
                 inspectButton = document.createElement("button"); inspectButton.type = "button";
                 inspectButton.className = "btn btn-sm ms-2"; inspectButton.setAttribute("aria-haspopup", "dialog");
@@ -753,7 +800,10 @@
                 inspectButton.addEventListener("click", function () { graph.getElementById(item.id).select(); inspect(this); });
                 row.append(inspectButton);
               }
-              inspectButton.dataset.nodeInspect = item.inspector_href; inspectButton.dataset.inspectionId = item.inspector_id;
+              if (item.inspector_href) inspectButton.dataset.nodeInspect = item.inspector_href;
+              else delete inspectButton.dataset.nodeInspect;
+              inspectButton.dataset.inspectionId = item.inspector_id || item.id;
+              inspectButton.hidden = false;
               triggers.set(item.id, inspectButton);
             } else if (inspectButton) { inspectButton.remove(); triggers.delete(item.id); }
             if (inspectButton) inspectButton.dataset.inspectionContext = item.provenance_note || "";
@@ -765,21 +815,21 @@
             else existing.data(edge);
           });
         });
-        var hasNewNodes = projection.nodes.some(function (node) { return !previousNodeIds.has(node.id); });
-        if (hasNewNodes) {
+        if (topologyChanged) {
           graph.layout({ name: "breadthfirst", directed: true, fit: false, padding: 24, spacingFactor: 1.4 }).run();
-          previousPositions.forEach(function (point, id) {
-            var node = graph.getElementById(id);
-            if (node.length) node.position(point);
-          });
           saved.forEach(function (point, positionKey) {
             if (Array.isArray(point) && point.length === 2 && point.every(function (value) { return Number.isFinite(value) && Math.abs(value) <= 100000; })) {
               rows.forEach(function (row, id) {
-                if (row.dataset.nodePositionKey === positionKey) graph.getElementById(id).position({ x: point[0], y: point[1] });
+                if (row.dataset.nodePositionKey === positionKey) {
+                  var node = graph.getElementById(id);
+                  node.position({ x: point[0], y: point[1] });
+                  node.data("userPosition", true);
+                }
               });
             }
           });
           if (section.beeuiPersistGraphPositions) section.beeuiPersistGraphPositions();
+          graphTopologyFingerprint = nextTopologyFingerprint;
         }
         currentProjection = projection;
         if (applyFilters) applyFilters();

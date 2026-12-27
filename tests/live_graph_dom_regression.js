@@ -398,7 +398,16 @@ async function assertNodesWithinAvailableArea(page, mode, requireFit = true) {
     const canvas = document.querySelector("[data-graph-canvas]").getBoundingClientRect();
     const chatElement = document.querySelector("[data-canvas-chat]");
     const chat = chatElement.getBoundingClientRect();
-    const nodes = Array.from(window.__graph.nodes()).map((node) => node.renderedBoundingBox());
+    const nodes = Array.from(window.__graph.nodes(":visible")).map((node) => node.renderedBoundingBox({ includeLabels: false }));
+    const nodeOverlaps = [];
+    for (let left = 0; left < nodes.length; left += 1) {
+      for (let right = left + 1; right < nodes.length; right += 1) {
+        if (nodes[left].x1 < nodes[right].x2 && nodes[left].x2 > nodes[right].x1 &&
+            nodes[left].y1 < nodes[right].y2 && nodes[left].y2 > nodes[right].y1) {
+          nodeOverlaps.push([left, right]);
+        }
+      }
+    }
     const padding = 24;
     const width = canvas.width, height = canvas.height;
     const overlaps = chat.right > canvas.left && chat.left < canvas.right && chat.bottom > canvas.top && chat.top < canvas.bottom;
@@ -413,9 +422,10 @@ async function assertNodesWithinAvailableArea(page, mode, requireFit = true) {
     const area = areas.find(fitsArea);
     const fits = Boolean(area);
     const sideFitsAtCurrentZoom = areas.some((candidate) => candidate.side && fitsArea(candidate));
-    return { mode: expectedMode, count: nodes.length, fits, nodes, zoom: window.__graph.zoom(), pan: window.__graph.pan(), dimensions: { width: window.__graph.width(), height: window.__graph.height() }, area, sideFitsAtCurrentZoom, chat: { x: chat.x, y: chat.y, width: chat.width, height: chat.height } };
+    return { mode: expectedMode, count: nodes.length, fits, nodeOverlaps, nodes, zoom: window.__graph.zoom(), pan: window.__graph.pan(), dimensions: { width: window.__graph.width(), height: window.__graph.height() }, area, sideFitsAtCurrentZoom, chat: { x: chat.x, y: chat.y, width: chat.width, height: chat.height } };
   }, mode);
   if (requireFit && !result.fits) throw new Error("nodes overlap chat or leave usable viewport: " + JSON.stringify(result));
+  if (requireFit && result.nodeOverlaps.length) throw new Error("graph nodes overlap: " + JSON.stringify(result.nodeOverlaps));
   return result;
 }
 

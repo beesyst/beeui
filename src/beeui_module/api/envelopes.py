@@ -137,6 +137,8 @@ async def async_safe_adapter_call(
 def error_status_code(code: str) -> int:
     if code in {"invalid_id", "invalid_input", "input_not_saved"}:
         return 400
+    if code == "case_updating":
+        return 409
     if code in {
         "permission_denied",
         "case_login_active",
@@ -147,6 +149,10 @@ def error_status_code(code: str) -> int:
         return 403
     if code == "not_found":
         return 404
-    if code in {"unavailable", "adapter_unavailable"}:
+    if code in {
+        "unavailable",
+        "adapter_unavailable",
+        "web_projection_unavailable",
+    }:
         return 503
     return 502

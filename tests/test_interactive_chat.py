@@ -98,19 +98,39 @@ def test_execution_cards_render_identity_progress_and_safe_inspector():
     }
     unknown = deepcopy(message)
     unknown["id"] = "run-2"
-    unknown["execution"]["progress"] = {"completed": None, "total": None}
+    unknown["execution"]["progress"] = {
+        "completed": None,
+        "total": None,
+        "indeterminate": True,
+    }
+    terminal_error = deepcopy(message)
+    terminal_error["id"] = "run-3"
+    terminal_error["status"] = "TIMEOUT"
+    terminal_error["terminal"] = True
+    terminal_error["execution"]["tone"] = "red"
+    terminal_error["execution"]["progress"] = {
+        "completed": None,
+        "total": None,
+        "tone": "red",
+        "indeterminate": False,
+    }
     result = {
         "id": "result-1",
         "sender": "host",
         "kind": "result",
         "name": "Summary",
         "status": "Partial",
-        "result": {"href": "/results?id=run-1", "tone": "yellow"},
+        "result": {
+            "href": "/results?id=run-1",
+            "tone": "yellow",
+            "progress": {"completed": 1, "total": 1},
+        },
     }
     source["messages"] = [
         {"id": "question", "sender": "operator", "text": "Hi"},
         message,
         unknown,
+        terminal_error,
         result,
     ]
     block = render_chat_workspace(source, "col-12")
@@ -129,12 +149,30 @@ def test_execution_cards_render_identity_progress_and_safe_inspector():
     )
     assert html.index('data-message-id="run-1"') < html.index('data-message-id="run-2"')
     assert html.count("data-chat-inspector data-loading=") == 1
+    assert "data-inspector-retry hidden" in html
     assert 'data-chat-inspect="/mount/prefix/api/execution?id=run-1"' in html
-    assert 'data-execution-progress max="4" value="2"' in html
-    assert "data-execution-progress></progress>" in html
+    assert 'class="progress progress-sm w-100 mt-1" data-execution-progress' in html
+    assert 'aria-valuemin="0" aria-valuemax="4" aria-valuenow="2"' in html
+    assert (
+        'class="progress-bar bg-blue progress-bar-indeterminate" role="progressbar"'
+        in html
+    )
+    terminal_error_html = html.split('data-message-id="run-3"', 1)[1].split(
+        "</button>", 1
+    )[0]
+    assert 'class="progress-bar bg-red"' in terminal_error_html
+    assert "progress-bar-indeterminate" not in terminal_error_html
+    assert "aria-valuenow" not in terminal_error_html
+    assert "width: 100%" not in terminal_error_html
     assert 'class="modal-dialog modal-xl' in html
-    assert 'data-message-id="result-1" href="/mount/prefix/results?id=run-1"' in html
-    assert 'type="button" data-message-id="run-1" aria-haspopup="dialog"' in html
+    assert 'data-message-id="result-1" data-message-type="result"' in html
+    assert 'href="/mount/prefix/results?id=run-1"' in html
+    assert 'aria-valuemin="0" aria-valuemax="1" aria-valuenow="1"' in html
+    assert 'type="button" data-message-id="run-1" data-message-type="execution"' in html
+    assert (
+        'data-message-source="" data-run-id="" data-message-source-request-id="" data-message-terminal="false" aria-haspopup="dialog"'
+        in html
+    )
     assert 'data-bs-title="RUNNING · Inconclusive"' in html
     assert 'aria-label="&lt;img src=x&gt; · RUNNING · Inconclusive"' in html
     assert "data-execution-status" not in html
@@ -159,6 +197,8 @@ def test_execution_cards_render_identity_progress_and_safe_inspector():
         {"progress": {"completed": 1, "total": 0}},
         {"progress": {"completed": 2, "total": 1}},
         {"progress": {"total": 1}},
+        {"progress": {"completed": None, "total": None, "indeterminate": "yes"}},
+        {"progress": {"completed": 1, "total": 2, "indeterminate": True}},
         {"progress": []},
         {"metrics": [{"label": "x", "value": "y" * 81}]},
         {"metrics": [{"label": "x", "value": "y"}] * 9},
@@ -240,7 +280,9 @@ def test_pending_message_reflects_normal_text_immediately():
     )
     assert '? (labels.pending || "Pending")' in javascript
     assert ": sentMessage;" in javascript
-    assert "sendStatus.textContent =" in javascript
+    assert 'setCanvasWaiting("sending");' in javascript
+    assert "chat-bubble-send-status" not in javascript
+    assert "sendStatus" not in javascript
 
 
 def test_pending_message_hides_possible_secrets():
@@ -279,13 +321,16 @@ def test_canvas_read_recovery_is_bounded_and_independent_of_run_polling():
         encoding="utf-8"
     )
     retry = javascript.split(
-        "function offerReadRetry(error, retryRead, retryMessage)", 1
+        "function offerReadRetry(error, retryRead, retryMessage, recoveredAttempts)", 1
     )[1].split("function setCanvasWaiting", 1)[0]
     read = javascript.split("async function readCanvasControls(caseId)", 1)[1].split(
         "async function syncCanvasControls", 1
     )[0]
     sync = javascript.split("async function syncCanvasControls(caseId)", 1)[1].split(
         "function setPolling", 1
+    )[0]
+    poll = javascript.split("async function poll(", 1)[1].split(
+        'workspace.querySelectorAll("[data-chat-select-option]")', 1
     )[0]
 
     assert "if (retryRead) await retryRead();" in retry
@@ -295,23 +340,412 @@ def test_canvas_read_recovery_is_bounded_and_independent_of_run_polling():
     )
     assert "!refresh" not in retry
     assert "var delays = [100, 250, 500, 1000, 1500];" in read
+    controls_href = javascript.split("function canvasControlsHref(caseId)", 1)[1].split(
+        "function capturePageContext", 1
+    )[0]
+    assert 'else synchronized.searchParams.delete("message_page");' in controls_href
+    assert 'else url.searchParams.delete("message_page");' in controls_href
     assert (
         'fetch(projectionUrl, { credentials: "same-origin", cache: "no-store", redirect: "error" })'
         in read
     )
     assert 'stale.code = "stale_canvas_controls";' in read
     assert "readError.status === 409" in read
+    assert 'readError.code === "case_updating"' in read
+    assert "refresh.interval_ms === nextRefresh.interval_ms" in javascript
+    assert (
+        "attempts < refresh.max_attempts && !controller.signal.aborted) return;"
+        in javascript
+    )
+    assert 'setCanvasWaiting("starting")' in javascript
+    assert '"Starting research…"' not in javascript
+    assert '"Processing…"' in javascript
     assert "renderMessages(" in read and "renderMessagePagination(" in read
-    assert 'notice.dataset.canvasSyncError === "true"' in read
+    assert (
+        "visiblePage !== null && Number.isInteger(envelope.data.presentation.message_count)"
+        in read
+    )
+    assert "unreadMessages.hidden = false" in read
+    assert 'notice.dataset.canvasSyncError = "true"' in poll
     assert "return await readCanvasControls(caseId);" in sync
     assert "endControlsSync();" in sync
+
+
+def test_canvas_waiting_indicator_ends_on_first_matching_execution_card():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    waiting = javascript.split("function setCanvasWaiting(state)", 1)[1].split(
+        "var historyToggle", 1
+    )[0]
+    projection = javascript.split("async function readCanvasControls(caseId)", 1)[
+        1
+    ].split("async function syncCanvasControls", 1)[0]
+
+    assert "waitingActionLifecycleSeen = false;" in javascript
+    assert "waitingActionLifecycleSeen = Boolean(actionExecution)" in projection
+    assert "if (!waitingActionRunId && actionExecution" in projection
+    assert 'message.type === "execution"' in projection
+    assert "message.source_message_id === waitingActionMessageId" in projection
+    assert "message.run_id === waitingActionRunId" in projection
+    assert "waitingActionLifecycleSeen) visible = false;" in waiting
+    assert '"Выполняется…"' in waiting
+    assert '"Отправка…"' not in javascript
+    assert "chat-bubble-send-status" not in javascript
+
+
+def test_progressive_navigation_does_not_repeat_case_reads_automatically():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    bounded = javascript.split("async function boundedJson(", 1)[1].split(
+        "function messageUrl", 1
+    )[0]
+    navigation = javascript.split("function replacePageTabs(", 1)[1].split(
+        "window.beeuiNavigatePageTabs", 1
+    )[0]
+
+    assert "response, allowUnsuccessful" in bounded
+    assert "!response.ok && allowUnsuccessful !== true" in bounded
+    assert "function fetchPageTabs()" in navigation
+    assert navigation.count("window.fetch(url.href, options)") == 1
+    assert "response.status === 409 && attempt < 5" not in navigation
+    assert "boundedJson(response, true)" in navigation
+    assert (
+        "conflictError.code = conflict && conflict.error && conflict.error.code;"
+        in navigation
+    )
+    assert "[250, 500, 1000, 2000, 3000][attempt]" not in navigation
+    assert 'error.code === "case_updating"' in navigation
+    assert "error.status === 403" in navigation
+    assert '"Access to the selected Case was denied."' in navigation
+    assert "data-page-tabs-read-error" in navigation
+    assert "window.location.assign(url.href);" in navigation
+    assert 'setAttribute("data-page-tabs-read-error", "")' in navigation
+    assert 'textContent = ru ? "Повторить чтение" : "Retry reading";' in navigation
+    assert 'surface.insertAdjacentElement("afterend", notice);' in navigation
+
+
+def test_execution_progress_uses_tabler_determinate_and_indeterminate_bars():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    template = Path(
+        "src/beeui_module/web/templates/components/layout/chat_workspace.html"
+    ).read_text(encoding="utf-8")
+
+    assert 'class="progress progress-sm w-100 mt-1"' in template
+    assert "progress-bar-indeterminate" in template
+    assert 'classList.add("progress-bar-indeterminate")' in javascript
+    assert (
+        "progress.indeterminate === true && !result && message.terminal !== true"
+        in javascript
+    )
+    assert "card.progress.indeterminate and not message.terminal" in template
+    assert (
+        "progress.indeterminate === true && (result || message.terminal === true || progress.total != null)"
+        in javascript
+    )
+    assert 'classList.toggle("bg-red", progress.tone === "red")' in javascript
+    assert 'class="progress-bar bg-{{ card.progress.tone' in template
+
+
+def test_terminal_execution_cannot_request_indeterminate_progress():
+    message = {
+        "id": "terminal-run",
+        "sender": "host",
+        "kind": "execution",
+        "name": "Discovery",
+        "status": "Completed",
+        "terminal": True,
+        "execution": {
+            "progress": {
+                "completed": None,
+                "total": None,
+                "indeterminate": True,
+            }
+        },
+    }
+
+    with pytest.raises(ValueError, match="Invalid execution terminal progress"):
+        normalize_messages([message])
+
+
+def test_result_order_waits_for_terminal_execution_for_every_run():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    messages = javascript.split("function renderMessages(", 1)[1].split(
+        "var seen = new Set()", 1
+    )[0]
+    controls = javascript.split("async function readCanvasControls(caseId)", 1)[
+        1
+    ].split("async function syncCanvasControls", 1)[0]
+
+    assert 'message.kind === "execution" && message.terminal === true' in messages
+    assert 'message.kind === "execution" && message.terminal !== true' in messages
+    assert "activeExecutionRunIds.has(runId)" in messages
+    assert "appendOnly === false || !liveActionRunIds.has(runId)" in messages
+    assert "activeExecutionRunIds.has(runId)" in messages
+    assert "awaitingSqlApprovalRunId && projectedMessages.some" in controls
+    assert 'message.kind === "result" && message.terminal === true' in controls
+    assert '"investigation", "refused", "publication_error"' in controls
+    assert "var expectedRunVisible" not in controls
+
+
+def test_result_progress_is_required_and_has_publication_semantics():
+    from beeui_module.blocks.chat_workspace import normalize_messages
+
+    message = {
+        "id": "result",
+        "sender": "host",
+        "kind": "result",
+        "name": "Stage result",
+        "status": "Candidate",
+        "result": {"href": "/results"},
+    }
+    with pytest.raises(ValueError, match="Result cards require a details link"):
+        normalize_messages([message])
+    message["result"]["progress"] = {
+        "completed": 1,
+        "total": 1,
+        "tone": "blue",
+    }
+    card = normalize_messages([message])[0]["result"]
+    assert card["progress"] == {
+        "completed": 1,
+        "total": 1,
+        "tone": "blue",
+        "indeterminate": False,
+    }
+    contract = Path("docs/COMPONENTS.md").read_text(encoding="utf-8")
+    assert "completion of publishing the result" in contract
+    assert "does not indicate verification of a finding" in contract
+
+
+def test_graph_node_details_use_shared_inspector_and_confirmed_edges():
+    javascript = Path("src/beeui_module/web/static/js/research.js").read_text(
+        encoding="utf-8"
+    )
+    inspector = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    template = Path(
+        "src/beeui_module/web/templates/components/research_section.html"
+    ).read_text(encoding="utf-8")
+    assert "function nodeDetails(id)" in javascript
+    assert "edge.evidence_count > 0" in javascript
+    assert (
+        "inspection.open(button.dataset.inspectionId, title, href, button, context, inlineData)"
+        in javascript
+    )
+    assert "if (inlineData) renderInspector(inlineData)" in inspector
+    assert 'data-inspection-id="{{ node.inspector_id or node.id }}"' in template
+
+
+def test_terminal_graph_refresh_does_not_block_chat_controls():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    controls = javascript.split("async function readCanvasControls(", 1)[1].split(
+        "async function syncCanvasControls(", 1
+    )[0]
+    graph = javascript.split("async function syncTerminalGraph(", 1)[1].split(
+        "function capturePageContext(", 1
+    )[0]
+    assert (
+        "syncTerminalGraph(caseId, envelope.data.revision, pageContext).then"
+        in controls
+    )
+    assert "nextGraphEventFingerprint !== graphEventFingerprint" in controls
+    graph_commit = controls.index("graphEventFingerprint = nextGraphEventFingerprint")
+    assert controls.rfind(".then(function (applied)", 0, graph_commit) >= 0
+    assert "graphEventInFlightFingerprint" in controls
+    assert "if (graphRequestRevision === graphSyncRevision && applied)" in controls
+    assert "await syncTerminalGraph(" not in controls
+    assert 'notice.dataset.canvasSyncError = "true"' not in graph
+    assert "data-graph-runtime-status" in graph
+
+
+def test_network_read_preserves_bounded_json_failure_reason():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    bounded = javascript.split("async function boundedJson(", 1)[1].split(
+        "function messageUrl", 1
+    )[0]
+    network = javascript.split("async function refreshNetwork(", 1)[1].split(
+        "function startNetworkRefresh(", 1
+    )[0]
+    assert 'oversized.code = "response_body_too_large"' in bounded
+    assert "oversized.receivedBytes = size" in bounded
+    assert 'invalidJson.code = "invalid_json_response"' in bounded
+    assert 'parseError.code = "invalid_network_response"' not in network
+    assert "status.dataset.networkReadBytes" in network
+
+
+def test_history_page_keeps_unread_notice_until_latest_page_is_opened():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    messages = javascript.split("function renderMessages(", 1)[1].split(
+        "function renderMessagePagination(", 1
+    )[0]
+    controls = javascript.split("async function readCanvasControls(", 1)[1].split(
+        "async function syncCanvasControls(", 1
+    )[0]
+    assert "isLatestMessagePage() && isLatestMessageRead(viewport)" in messages
+    assert (
+        "newMessages.hidden = (isLatestMessagePage() && isLatestMessageRead(viewport))"
+        in messages
+    )
+    assert (
+        "visiblePage !== null && Number.isInteger(envelope.data.presentation.message_count)"
+        in controls
+    )
+    assert "unreadMessages.hidden = false" in controls
+    assert "acceptedOnHistoryPage.hidden = false" in javascript
+    assert "unreadAfterHistorySend.hidden = false" in javascript
+    history_click = javascript.split(
+        "workspace.beeuiHandleHistoryPageClick = async function", 1
+    )[1].split("function renderContext", 1)[0]
+    assert "if (page === null)" in history_click
+    assert "latestNotice.hidden = true" in history_click
+    assert 'submittedUrl.searchParams.has("message_page")' in javascript
+    assert "submittedAtHistoryBottom" not in javascript
+
+
+def test_sqli_approval_expiration_is_not_reported_as_revision_conflict():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    approval = javascript.split(
+        'if (kind === "action" && action.action_id === "beescan_sqli_approval"',
+        1,
+    )[1].split("var container = workspace.querySelector", 1)[0]
+    assert "candidate.disabled === true" in approval
+    assert '/expired|истек/i.test(candidate.label || "")' in approval
+    assert (
+        "Срок разрешения SQLi истёк. Продолжите исследование в текущем Case для нового разрешения."
+        in approval
+    )
+    assert (
+        "The SQLi approval expired. Continue the investigation in this Case to request a new approval."
+        in approval
+    )
+
+
+def test_execution_cards_reconcile_with_signed_run_identity():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    card = javascript.split("function executionCard(message)", 1)[1].split(
+        'workspace.addEventListener("click", function (event)', 1
+    )[0]
+    merge = javascript.split("function mergeMessageNodes(", 1)[1].split(
+        'workspace.addEventListener("click", function (event)', 1
+    )[0]
+    chat = javascript.split("Promise.resolve().then(function () {", 1)[1].split(
+        "workspace.beeuiChatCleanup", 1
+    )[0]
+    assert 'typeof message.source_message_id === "string"' in card
+    assert (
+        'card.dataset.messageSourceRequestId = typeof message.source_message_id === "string"'
+        in card
+    )
+    assert "authoritativeExecutionRuns" in merge
+    assert "terminalExecutionSources" in merge
+    assert "incomingById.has(node.dataset.messageId)" in merge
+    assert "pending-discovery-" not in chat
+
+
+def test_terminal_run_keeps_polling_until_conversation_result_is_published():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    poll = javascript.split("async function poll(generation)", 1)[1].split(
+        'workspace.addEventListener("visibilitychange"', 1
+    )[0]
+    assert 'message.kind === "execution" && message.terminal === true' in poll
+    assert '"investigation", "refused", "publication_error"' in poll
+    assert "if (data.complete && awaitingTerminalConversation)" in poll
+    complete_branch = poll.split("if (data.complete) {", 1)[1].split(
+        "terminal = true;", 1
+    )[0]
+    assert (
+        'controlError.status === 409 && controlError.code === "case_updating"'
+        in complete_branch
+    )
+    assert "schedulePoll(generation);" in complete_branch
+    assert "terminal = true;" not in complete_branch
+    assert "schedulePoll(generation);" in poll
+
+
+def test_empty_canvas_workspace_requires_explicit_case_creation():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    template = Path(
+        "src/beeui_module/web/templates/components/layout/canvas_workspace.html"
+    ).read_text(encoding="utf-8")
+
+    bootstrap = javascript.split("if (bootstrap) {", 1)[1].split(
+        "var chat = workspace.querySelector", 1
+    )[0]
+    assert "createCase();" not in bootstrap
+    assert 'createButton.addEventListener("click"' in javascript
+    assert "Создать Case" in template
+    assert "data-workspace-new-case=" in template
+    assert 'data-workspace-bootstrap-status role="status" hidden' in template
+    launcher = template.split('{% else %}\n  <div class="beeui-workspace-canvas">', 1)[
+        0
+    ]
+    assert launcher.index("data-workspace-new-case=") < launcher.index("История Cases")
+    assert "data-workspace-case-search" in launcher
+    assert "data-workspace-case-list" in launcher
+    assert "data-workspace-case-menu" not in launcher
+    assert "data-workspace-cases-toggle" not in launcher
+    assert "var launcherMenu" not in bootstrap
+    launcher_markup = launcher.split('<section class="beeui-workspace-launcher"', 1)[1]
+    assert launcher_markup.count("</div>") == launcher_markup.count("<div")
+    assert "openRowOverlay(toggle, workspace)" in bootstrap
+    assert "beeui-workspace-row-overlay" in javascript
+
+
+def test_network_refresh_exposes_retry_state():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    template = Path(
+        "src/beeui_module/web/templates/components/layout/canvas_workspace.html"
+    ).read_text(encoding="utf-8")
+    assert 'data-workspace-network-status role="status"' in template
+    assert "data-workspace-network-retry" in template
+    assert "Could not load HTTP observations (HTTP " in javascript
+    assert "status.dataset.networkReadError" in javascript
+    assert "status.dataset.networkReadUrl" in javascript
+    assert "status.dataset.networkReadContentType" in javascript
+    assert "status.dataset.networkReadException" in javascript
+    assert "invalidJson.status = response.status;" in javascript
+    assert "invalidJson.contentType = contentType;" in javascript
+    assert (
+        "var transientRead = !readError.status || readError.status >= 500" in javascript
+    )
+    assert 'addEventListener("click", startNetworkRefresh)' in javascript
+    assert "var requestTimeout = window.setTimeout" in javascript
+    assert 'readError.code = "network_read_timeout"' in javascript
+    assert "signal: attemptController.signal" in javascript
+    assert (
+        "networkReadFailures = 0;\n            error = null;\n            break;"
+        in javascript
+    )
 
 
 def test_post_success_and_unknown_outcome_use_read_only_case_reconciliation():
     javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
         encoding="utf-8"
     )
-    chat = javascript.split("var actionRequest = Promise.resolve();", 1)[1].split(
+    chat = javascript.split("Promise.resolve().then(function () {", 1)[1].split(
         "workspace.beeuiChatCleanup", 1
     )[0]
 
@@ -331,21 +765,90 @@ def test_post_success_and_unknown_outcome_use_read_only_case_reconciliation():
     )
 
 
-def test_canvas_submit_resynchronizes_after_controls_and_stale_response():
+def test_accepted_sqli_allow_recovers_with_read_only_polling():
     javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
         encoding="utf-8"
     )
-    chat = javascript.split("var actionRequest = Promise.resolve();", 1)[1].split(
+    assert "approvalAcknowledged && retryableApprovalRead" in javascript
+    assert "setPolling({" in javascript
+    assert "max_attempts: 300" in javascript
+
+
+def test_accepted_sqli_allow_starts_the_single_status_poll_without_waiting_for_controls():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    acknowledged = javascript.split("approvalAcknowledged = true;", 1)[1].split(
+        "} catch (error) {", 1
+    )[0]
+
+    assert "setPolling({" in acknowledged
+    assert "await syncCanvasControls(approvalCaseId)" not in acknowledged
+
+
+def test_live_terminal_summary_reveal_is_deferred_once_per_case_and_run():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert "var deferredSummaryTimers = new Map();" in javascript
+    assert "var deferredResultTimers = new Map();" in javascript
+    assert "}, 180));" in javascript
+    assert "!deferredResultRunIds.has(deferredSummary.source)" in javascript
+    assert "releasedSummaryKeys.has(nextSummaryKey)" in javascript
+    assert "}, 5000));" in javascript
+    assert "deferredSummaryTimers.clear();" in javascript
+    assert "clearTimeout(deferredTimer);" in javascript
+    assert "var latestCanvasProjection = null;" in javascript
+    assert (
+        "renderMessages(projection.messages, true, projection.messageCount);"
+        in javascript
+    )
+    assert "syncCanvasControls(deferredResultCaseId)" not in javascript
+    assert "syncCanvasControls(deferredCaseId)" not in javascript
+    assert "scheduleSummaryReveal(deferredSummaryRequest);" in javascript
+    assert javascript.index(
+        "root.replaceChildren.apply(root, appendOnly"
+    ) < javascript.rindex("scheduleSummaryReveal(deferredSummaryRequest);")
+
+
+def test_canvas_results_keeps_navigation_and_inspector_references_separate():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    renderer = javascript.split("function renderCanvasResults(", 1)[1].split(
+        "async function refreshCanvasPanel", 1
+    )[0]
+
+    assert "messageUrl(item.href)" in renderer
+    assert "messageUrl(item.inspector_href)" in renderer
+    assert 'inspectorHref.pathname.startsWith(inspectorPrefix + "/api/")' in renderer
+    assert 'inspectorParams.get("case_id") !== activeCaseId()' in renderer
+    assert "chat.beeuiOpenExecutionInspector" in renderer
+    assert 'inspectorParams.get("case_id") !== activeCaseId()' in renderer
+    assert '"Invalid Results Inspector reference"' in renderer
+    assert '"projection: " + error.code' in javascript
+    assert '"API request: canvas_panel_request_failed"' in javascript
+    assert '"render: " + (error.code || "panel_render_failed")' in javascript
+
+
+def test_canvas_submit_posts_without_preflight_and_recovers_stale_response():
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+    chat = javascript.split("Promise.resolve().then(function () {", 1)[1].split(
         "workspace.beeuiChatCleanup", 1
     )[0]
-    preflight = chat.split("actionRequest = syncCanvasControls(currentCaseId)", 1)[
-        1
-    ].split("actionRequest.then(function ()", 1)[0]
+    submit = chat.split("}).then(async function (response)", 1)[0]
     stale = chat.split('if (error && error.code === "stale_canvas_controls")', 1)[
         1
     ].split('setCanvasWaiting("");', 1)[0]
 
-    assert "endControlsSync();\n          setSubmitDisabled(true);" in preflight
+    assert (
+        'requestBoundedAction("execute", { action_id: actionId, payload: payload }'
+        in submit
+    )
+    assert "syncCanvasControls" not in submit
     assert "controlsSyncCount = Math.max(0, controlsSyncCount - 1);" in javascript
     assert "if (!disposed && workspace.isConnected) setSubmitDisabled(false);" in stale
     assert (
@@ -353,7 +856,7 @@ def test_canvas_submit_resynchronizes_after_controls_and_stale_response():
         in javascript
     )
     assert (
-        "The Case is being updated. No action was sent; retry reading only."
+        "The Case is being updated. The submission outcome is unconfirmed. Retry reading only; the action will not be sent again."
         in javascript
     )
     assert (
@@ -376,7 +879,6 @@ def test_canvas_submit_blocks_report_safe_reason_and_preserve_draft():
         "composer_disabled",
         "controls_syncing",
         "stale_canvas_controls",
-        "case_changed",
         "controls_read_failure",
     ):
         assert f'"{reason}"' in chat
@@ -386,7 +888,6 @@ def test_canvas_submit_blocks_report_safe_reason_and_preserve_draft():
     assert chat.index(
         "if (composer.disabled || syncingControls || submit.disabled)"
     ) < chat.index("input.form.requestSubmit();")
-    assert 'changed.code = "case_changed";' in chat
     assert 'requestBoundedAction("execute"' in chat
 
 
@@ -397,11 +898,17 @@ def test_canvas_case_action_reenables_submit_after_control_sync():
     action_result = javascript.split("function actionResult(", 1)[1].split(
         "function contextAction(", 1
     )[0]
-    success = action_result.split('if (changedCase) refreshWorkspace(url, "push");', 1)[
+    changed_case = action_result.split("if (changedCase) {", 1)[1].split(
+        "beginControlsSync(); setSubmitDisabled(true);", 1
+    )[0]
+    success = action_result.split("beginControlsSync(); setSubmitDisabled(true);", 1)[
         1
     ].split("}).catch(function (error)", 1)[0]
     failure = action_result.split("}).catch(function (error)", 1)[1]
 
+    assert 'refreshWorkspace(url, "push");' in changed_case
+    assert "return;" in changed_case
+    assert "syncCanvasControls(caseId)" not in changed_case
     assert (
         "endControlsSync();\n          if (!disposed && workspace.isConnected) setSubmitDisabled(false);"
         in success

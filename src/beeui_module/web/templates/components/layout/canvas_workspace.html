@@ -5,14 +5,23 @@
      data-active-panel="{{ block.active_panel or '' }}"{% if block.case_selector.status_href %} data-workspace-status-href="{{ block.case_selector.status_href }}"{% endif %}{% if block.case_id %}
      data-workspace-case-id="{{ block.case_id }}"{% endif %}>
   {% if not block.case_id %}
-  <section class="p-3" data-workspace-launcher>
+  <section class="beeui-workspace-launcher" data-workspace-launcher>
+    <div class="beeui-workspace-launcher-content">
     {% if block.case_selector.new_action %}
-    <p data-workspace-bootstrap-status role="status">{{ 'Открываем новый кейс…' if ru else 'Opening a new Case…' }}</p>
+    <p data-workspace-bootstrap-status role="status" hidden>{{ 'Открываем новый кейс…' if ru else 'Opening a new Case…' }}</p>
     <p class="text-danger" data-workspace-case-error role="alert" hidden></p>
-    <button class="btn btn-primary" type="button" hidden data-workspace-new-case='{{ block.case_selector.new_action | tojson }}'>{{ 'Повторить' if ru else 'Retry' }}</button>
+    <button class="btn btn-primary" type="button" data-workspace-new-case='{{ block.case_selector.new_action | tojson }}'>{{ 'Создать Case' if ru else 'Create Case' }}</button>
     {% else %}
     <p>{{ 'Создание кейса недоступно.' if ru else 'Case creation is unavailable.' }}</p>
     {% endif %}
+    </div>
+    <div class="beeui-workspace-launcher-history">
+      <h2>{{ 'История Cases' if ru else 'Case history' }}</h2>
+      <input class="form-control mb-2" type="search" maxlength="128" data-workspace-case-search placeholder="{{ 'Поиск по названию или ID' if ru else 'Search by title or ID' }}" aria-label="{{ 'Поиск Cases' if ru else 'Search Cases' }}">
+      <p class="small text-secondary mb-2" data-workspace-cases-status role="status" aria-live="polite">{{ 'Загрузка Cases…' if ru else 'Loading Cases…' }}</p>
+      <div class="list-group list-group-flush beeui-workspace-case-list" data-workspace-case-list{% if block.case_selector.list_href %} data-workspace-cases-href="{{ block.case_selector.list_href }}"{% endif %}></div>
+      <button class="btn btn-sm btn-outline-secondary mt-2" type="button" data-workspace-cases-retry hidden>{{ 'Повторить' if ru else 'Retry' }}</button>
+    </div>
   </section>
   {% else %}
   <div class="beeui-workspace-canvas">
@@ -34,7 +43,7 @@
       <div class="list-group list-group-flush beeui-workspace-case-list" data-workspace-case-list{% if block.case_selector.list_href %} data-workspace-cases-href="{{ block.case_selector.list_href }}"{% endif %}>
       {% for item in block.case_selector["items"] %}
         <div class="list-group-item d-flex gap-2 align-items-center" data-workspace-case-item="{{ item.id }}" data-case-search="{{ item.title | lower }} {{ item.id | lower }}">
-          <a class="text-reset text-decoration-none flex-fill text-truncate" href="{{ item.href }}"{% if item.active %} aria-current="page"{% endif %}><span data-workspace-row-title>{{ item.title }}</span>{% if item.active %}<i class="ti ti-check ms-1" aria-hidden="true"></i>{% endif %}</a>
+          <a class="text-reset text-decoration-none flex-fill text-truncate" href="{{ item.href }}"{% if item.active %} aria-current="page"{% endif %}><span data-workspace-row-title>{{ item.title }}</span> <small class="text-secondary" data-workspace-case-meta>{{ item.short_id }} · {{ item.status }}</small>{% if item.active %}<i class="ti ti-check ms-1" aria-hidden="true"></i>{% endif %}</a>
           {% if item.rename and not item.rename.disabled %}
           <div class="dropdown beeui-workspace-row-actions">
             <button class="btn btn-sm btn-icon btn-ghost-secondary" type="button" data-workspace-row-toggle aria-expanded="false" aria-label="{{ ('Действия: ' if ru else 'Actions: ') ~ item.title }}"><i class="ti ti-dots" aria-hidden="true"></i></button>
@@ -104,6 +113,12 @@
         <button type="button" class="btn-close" data-workspace-close
                 aria-label="{{ 'Закрыть панель' if ru else 'Close panel' }}"></button>
       </header>
+      {% if panel.id == 'network' %}
+      <div class="px-3 pt-2" data-workspace-network-feedback>
+        <p class="small text-secondary mb-2" data-workspace-network-status role="status" aria-live="polite">{{ 'Загрузка HTTP-наблюдений…' if ru else 'Loading HTTP observations…' }}</p>
+        <button class="btn btn-sm btn-outline-secondary mb-2" type="button" data-workspace-network-retry hidden>{{ 'Повторить' if ru else 'Retry' }}</button>
+      </div>
+      {% endif %}
       <div class="card-body d-grid gap-3">
         {% for child in panel.children %}
           {% with block = child, section_index = panel_id ~ '-' ~ loop.index0 %}

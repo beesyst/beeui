@@ -1527,6 +1527,9 @@ a:focus-visible {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.beeui-chat-workspace .chat-bubbles > [data-run-row-start="true"] {
+  grid-column-start: 1;
+}
 .beeui-chat-conversation:has([data-chat-context]) [data-chat-state] {
   visibility: hidden;
 }
@@ -1543,8 +1546,9 @@ button.beeui-execution-card:disabled {
 }
 .beeui-card-meta {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0 0.5rem;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.125rem;
 }
 .beeui-card-meta[hidden],
 [data-inspector-section][hidden] {
@@ -1619,35 +1623,8 @@ details > .beeui-inspector-datagrid {
   padding: 0;
   border-bottom: 0;
 }
-.beeui-execution-card progress {
-  appearance: none;
-  border: 0;
-  overflow: hidden;
-}
-.beeui-execution-card progress[hidden] {
+.beeui-execution-card [data-execution-progress][hidden] {
   display: none;
-}
-.beeui-execution-card progress::-webkit-progress-bar {
-  background: var(--tblr-border-color);
-}
-.beeui-execution-card progress::-webkit-progress-value {
-  background: var(--tblr-primary);
-}
-.beeui-execution-card progress::-moz-progress-bar {
-  background: var(--tblr-primary);
-}
-.beeui-execution-card progress:indeterminate {
-  background: repeating-linear-gradient(
-    135deg,
-    var(--tblr-border-color) 0 6px,
-    var(--tblr-primary) 6px 12px
-  );
-}
-.beeui-execution-card progress:indeterminate::-webkit-progress-bar {
-  background: transparent;
-}
-.beeui-execution-card progress:indeterminate::-moz-progress-bar {
-  background: transparent;
 }
 .beeui-chat-workspace .beeui-chat-context summary {
   list-style: none;
@@ -1780,6 +1757,34 @@ details > .beeui-inspector-datagrid {
   min-width: 0;
   align-items: stretch;
   gap: 0.5rem;
+}
+
+.beeui-workspace-launcher {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  min-height: calc(100dvh - 7rem);
+  padding: 2rem 1rem;
+}
+
+.beeui-workspace-launcher-content,
+.beeui-workspace-launcher-history {
+  width: min(42rem, 100%);
+}
+
+.beeui-workspace-launcher-history {
+  margin-top: 2rem;
+}
+
+.beeui-workspace-launcher-history h2 {
+  margin-bottom: 0.75rem;
+  font-size: 1.125rem;
+}
+
+.beeui-workspace-launcher .beeui-workspace-case-list {
+  max-height: min(28rem, calc(100dvh - 22rem));
+  overflow: auto;
 }
 
 .beeui-workspace-canvas {

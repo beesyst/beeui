@@ -567,6 +567,7 @@ def register_adapter_custom_pages(
                 AdapterErrorResult,
                 AdapterResult,
             )
+            from beeui_module.api.envelopes import error_status_code
 
             if isinstance(result, AdapterErrorResult):
                 return _render_page_unavailable(
@@ -580,7 +581,9 @@ def register_adapter_custom_pages(
                     error=redact_adapter_message(
                         result.error.get("message", "Page unavailable")
                     ),
-                    status_code=503,
+                    status_code=error_status_code(
+                        result.error.get("code", "adapter_error")
+                    ),
                 )
 
             if not isinstance(result, AdapterResult) or not isinstance(

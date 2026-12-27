@@ -6028,6 +6028,76 @@ def test_chat_workspace_preserves_only_the_allowlisted_one_time_result_action():
     assert render_layout([payload])[0]["type"] == "degraded"
 
 
+def test_chat_workspace_normalizes_only_well_formed_sqli_approval_actions():
+    from copy import deepcopy
+
+    action = {
+        "action_id": "beescan_sqli_approval",
+        "label": "Allow SQLi check (5 GET)",
+        "disabled": False,
+        "args": {
+            "case_id": "web-chat-" + "a" * 48,
+            "run_id": "web-" + "b" * 48,
+            "decision": "approve",
+            "revision": "12",
+            "nonce": "1." + "a" * 32 + "." + "b" * 64 + "." + "c" * 64,
+        },
+        "fields": [],
+        "canvas_safe": True,
+    }
+    payload = _chat_payload()
+    payload["messages"][0]["actions"] = [action]
+
+    block = render_layout([payload])[0]
+    assert block["type"] == "chat_workspace"
+    normalized = block["messages"][0]["actions"][0]
+    assert normalized["action_id"] == "beescan_sqli_approval"
+    assert normalized["args"] == action["args"]
+    assert normalized["canvas_safe"] is True
+
+    action["args"]["decision"] = "reject"
+    payload["messages"][0]["actions"] = [action]
+    assert (
+        render_layout([payload])[0]["messages"][0]["actions"][0]["args"]["decision"]
+        == "reject"
+    )
+    action["args"]["decision"] = "approve"
+
+    invalid_actions = []
+    for changes in (
+        {"args": {**action["args"], "decision": "allow"}},
+        {"args": {**action["args"], "extra": "value"}},
+        {
+            "args": {
+                key: value for key, value in action["args"].items() if key != "nonce"
+            }
+        },
+        {"fields": [{"name": "anything", "type": "text"}]},
+        {"canvas_safe": False},
+        {"result_field": "api_key"},
+    ):
+        invalid_actions.append({**deepcopy(action), **changes})
+    for invalid in invalid_actions:
+        payload = _chat_payload()
+        payload["messages"][0]["actions"] = [invalid]
+        assert render_layout([payload])[0]["type"] == "degraded"
+
+    payload = _chat_payload()
+    payload["messages"][0]["actions"] = [
+        {**action, "action_id": "arbitrary_canvas_action"}
+    ]
+    assert render_layout([payload])[0]["type"] == "degraded"
+
+
+def test_chat_workspace_keeps_present_source_message_id_strict_and_accepts_absence():
+    payload = _chat_payload()
+    block = render_layout([payload])[0]
+    assert block["type"] == "chat_workspace"
+
+    payload["messages"][0]["source_message_id"] = None
+    assert render_layout([payload])[0]["type"] == "degraded"
+
+
 def test_chat_workspace_malformed_contract_fails_closed():
     from copy import deepcopy
 

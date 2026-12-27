@@ -33,6 +33,27 @@ def test_invalid_input_adapter_error_has_client_status() -> None:
     assert status == 400 and body["error"]["code"] == "invalid_input"
 
 
+def test_case_update_adapter_error_uses_conflict_status() -> None:
+    from beeui_module.adapters.envelopes import error_result
+    from beeui_module.api.envelopes import api_envelope_from_adapter
+
+    body, status = api_envelope_from_adapter(
+        error_result("case_updating", "Case is updating")
+    )
+    assert status == 409 and body["error"]["code"] == "case_updating"
+
+
+def test_web_projection_unavailable_uses_service_unavailable_status() -> None:
+    from beeui_module.adapters.envelopes import error_result
+    from beeui_module.api.envelopes import api_envelope_from_adapter
+
+    body, status = api_envelope_from_adapter(
+        error_result("web_projection_unavailable", "Projection unavailable")
+    )
+    assert status == 503
+    assert body["error"]["code"] == "web_projection_unavailable"
+
+
 class FakeAdapter(ProductUiAdapterBase):
     def __init__(self) -> None:
         super().__init__(
