@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from beeui_module.pages.research import normalize_research_section
 
 
@@ -71,6 +73,23 @@ def test_graph_preserves_safe_resource_presentation_state():
     assert normalized["nodes"][0]["resource_state"] == "discovered-only"
     assert normalized["nodes"][0]["presentation_group_key"] == "a" * 64
     assert normalized["nodes"][0]["presentation_group_label"] == "/post"
+
+
+def test_graph_execution_error_nodes_are_red_without_adding_error_nodes():
+    javascript = Path("src/beeui_module/web/static/js/research.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert "node[kind = 'execution'][status = 'error']" in javascript
+    assert "node[kind = 'execution'][status = 'refused']" in javascript
+    assert "node[kind = 'execution'][status = 'cancelled']" in javascript
+    assert "node[kind = 'execution'][status = 'timeout']" in javascript
+    assert "node[kind = 'execution'][status = 'partial']" in javascript
+    assert "node[kind = 'execution'][status = 'inconclusive']" in javascript
+    assert (
+        """.selector("node[kind = 'execution'][status = 'error']").style({ "border-color": "#d63939"""
+        in javascript
+    )
 
 
 def test_graph_allows_multiple_observed_resources_in_one_path_group():

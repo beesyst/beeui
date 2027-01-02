@@ -27,6 +27,14 @@ def _id(value: Any) -> str:
     return value
 
 
+def _reference(value: Any) -> str:
+    if not isinstance(value, str) or not (
+        _ID.fullmatch(value) or re.fullmatch(r"[0-9a-f]{32}", value)
+    ):
+        raise ValueError("Invalid workspace reference")
+    return value
+
+
 def _items(value: Any, limit: int) -> list[dict]:
     if not isinstance(value, list) or len(value) > limit:
         raise ValueError("Invalid workspace collection")
@@ -71,7 +79,7 @@ def _execution(value: Any) -> dict:
         ):
             raise ValueError("Invalid execution progress")
         progress_tone = progress.get("tone", "blue")
-        if progress_tone not in ("blue", "red"):
+        if progress_tone not in ("blue", "green", "yellow", "red"):
             raise ValueError("Invalid execution progress tone")
         indeterminate = progress.get("indeterminate", False)
         if type(indeterminate) is not bool or indeterminate and total is not None:
@@ -88,6 +96,9 @@ def _execution(value: Any) -> dict:
     ]
     href = value.get("inspector_href")
     return {
+        **({"kind": _id(value["kind"])} if value.get("kind") else {}),
+        **({"run_id": _id(value["run_id"])} if value.get("run_id") else {}),
+        **({"profile": _id(value["profile"])} if value.get("profile") else {}),
         "tone": tone,
         "outcome": _text(value.get("outcome", ""), 160),
         "duration_ms": duration,
@@ -118,6 +129,7 @@ def normalize_messages(value: Any) -> list[dict]:
                 "name": _text(item.get("name", "")),
                 "text": _text(item.get("text", ""), 4096),
                 "timestamp": timestamp,
+                "type": _text(item.get("type", ""), 80),
                 "details": _text(item.get("details", ""), 4096),
                 "details_label": _text(item.get("details_label", "")),
                 **({"details_open": True} if item.get("details_open") is True else {}),
@@ -142,6 +154,19 @@ def normalize_messages(value: Any) -> list[dict]:
                 ),
             }
         )
+        source = item.get("source")
+        if source:
+            messages[-1]["source"] = _reference(source)
+        if item.get("run_id"):
+            messages[-1]["run_id"] = _reference(item["run_id"])
+        sequence_revision = item.get("sequence_revision")
+        if sequence_revision is not None:
+            if (
+                type(sequence_revision) is not int
+                or not 1 <= sequence_revision <= 10**9
+            ):
+                raise ValueError("Invalid message sequence revision")
+            messages[-1]["sequence_revision"] = sequence_revision
         kind = item.get("kind")
         if kind in ("execution", "result"):
             if not messages[-1]["name"] or not messages[-1]["status"]:

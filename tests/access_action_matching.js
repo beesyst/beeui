@@ -83,7 +83,7 @@ assert(source.includes('"idor_result_outcome_unavailable"'));
 const revealSuccessStart = source.indexOf('actionResponse = response;', source.indexOf('var response = await requestBoundedAction("execute"'));
 const revealSuccessEnd = source.indexOf('\n        } catch (error) {', revealSuccessStart);
 const revealSuccess = source.slice(revealSuccessStart, revealSuccessEnd);
-assert(revealSuccess.indexOf('await syncCanvasControls(action.args.case_id)') < revealSuccess.indexOf('actionResult(action, response, true, trigger)'));
+assert(revealSuccess.indexOf('actionResult(action, response, true, trigger)') < revealSuccess.indexOf('await syncCanvasControls(action.args.case_id)'));
 
 const renderMessagesStart = source.indexOf("    function renderMessages(messages, appendOnly, totalCount, prependOlder, allowAdjacentHistory) {");
 const renderMessagesEnd = source.indexOf("\n    function renderMessagePagination", renderMessagesStart);
@@ -92,17 +92,20 @@ assert(renderMessages.includes("isLatestMessagePage() && newVisibleMessageIds.le
 assert(!renderMessages.includes("count > previousCount"));
 assert(source.includes("unreadMessageIds.has(node.dataset.messageId)"));
 
-const terminalGraphStart = source.indexOf("    async function syncTerminalGraph(caseId, revision, pageContext) {");
-const terminalGraphEnd = source.indexOf("\n    async function syncCanvasControls", terminalGraphStart);
+const terminalGraphStart = source.indexOf("    async function syncTerminalGraph(caseId, revision, pageContext, requestRevision) {");
+const terminalGraphEnd = source.indexOf("\n    function syncGraphForProjection", terminalGraphStart);
 assert(terminalGraphStart >= 0 && terminalGraphEnd > terminalGraphStart);
 const terminalGraph = source.slice(terminalGraphStart, terminalGraphEnd);
 assert.match(terminalGraph, /var delays = \[100, 250, 500, 1000, 1500\]/);
 assert.match(terminalGraph, /String\(data\.revision\) !== String\(revision\)/);
 assert.match(terminalGraph, /beeuiGraphFingerprint !== JSON\.stringify\(graph\)/);
 assert.match(terminalGraph, /terminal_graph_dom_mismatch/);
-const controlsStart = source.indexOf("    async function syncCanvasControls(caseId) {");
-const controlsEnd = source.indexOf("\n    function setPolling", controlsStart);
+const controlsStart = source.indexOf("    async function readCanvasControls(caseId) {");
+const controlsEnd = source.indexOf("\n    async function syncCanvasControls", controlsStart);
 const controls = source.slice(controlsStart, controlsEnd);
-assert.match(controls, /setPolling\(envelope\.data\.presentation\.canvas_refresh\);[\s\S]*?await syncTerminalGraph\(caseId, envelope\.data\.revision, pageContext\)/);
+assert(controls.includes("syncGraphForProjection(caseId, envelope.data.revision, pageContext, projectedMessages);"));
+assert(!controls.includes("await syncTerminalGraph("));
+assert(source.includes("graphSyncPending = request;"));
+assert(source.includes("requestRevision !== graphSyncRevision"));
 
 process.stdout.write("Test Access operation matching passed\n");

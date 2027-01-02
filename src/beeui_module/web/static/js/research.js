@@ -285,6 +285,12 @@
             "border-color": colors.getPropertyValue("--tblr-secondary").trim(), "border-width": 1.5
           })
           .selector("node[kind = 'execution']").style({ "border-color": "#4285d9", "border-width": 2.5 })
+          .selector("node[kind = 'execution'][status = 'error']").style({ "border-color": "#d63939", "border-width": 3 })
+          .selector("node[kind = 'execution'][status = 'refused']").style({ "border-color": "#d63939", "border-width": 3 })
+          .selector("node[kind = 'execution'][status = 'cancelled']").style({ "border-color": "#d63939", "border-width": 3 })
+          .selector("node[kind = 'execution'][status = 'timeout']").style({ "border-color": "#d63939", "border-width": 3 })
+          .selector("node[kind = 'execution'][status = 'partial']").style({ "border-color": "#f59f00", "border-width": 3 })
+          .selector("node[kind = 'execution'][status = 'inconclusive']").style({ "border-color": "#f59f00", "border-width": 3 })
           .selector("node[kind = 'entity']").style({ "border-color": "#2fb344", "border-width": 2.5 })
           .selector("node[entityType = 'finding']").style({ "shape": "diamond", "width": 86, "height": 86 })
           .selector("node[status = 'candidate']").style({ "background-color": "#f59f00", "border-style": "dashed" })
@@ -658,7 +664,15 @@
             !Array.isArray(projection.nodes) || projection.nodes.length > 150 ||
             !Array.isArray(projection.edges) || projection.edges.length > 300) throw new Error("Invalid graph projection");
         var fingerprint = JSON.stringify(projection);
-        if (fingerprint === graphFingerprint) return;
+        var runtimeStatus = section.querySelector("[data-graph-runtime-status]");
+        if (fingerprint === graphFingerprint) {
+          if (runtimeStatus) {
+            runtimeStatus.hidden = true;
+            delete runtimeStatus.dataset.graphFailure;
+            runtimeStatus.textContent = "";
+          }
+          return;
+        }
         clearPresentation();
         var nextTopologyFingerprint = topologyKey(projection);
         var topologyChanged = nextTopologyFingerprint !== graphTopologyFingerprint;
@@ -837,6 +851,11 @@
         syncNavigation(projection);
         graphFingerprint = fingerprint;
         section.beeuiGraphFingerprint = fingerprint;
+        if (runtimeStatus) {
+          runtimeStatus.hidden = true;
+          delete runtimeStatus.dataset.graphFailure;
+          runtimeStatus.textContent = "";
+        }
         if (!viewportInitialized && graph.nodes().length) {
           setInitialViewport(graph.nodes());
           viewportInitialized = true;

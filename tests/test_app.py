@@ -259,6 +259,17 @@ def test_html_uses_real_local_tabler_assets() -> None:
     assert tabler_js in response.text
     assert beeui_css in response.text
     assert beeui_js in response.text
+    assert f"{beeui_js}?v=60" in response.text
+    javascript_response = client.get(f"{beeui_js}?v=60")
+    assert javascript_response.status_code == 200
+    assert (
+        javascript_response.content
+        == Path("src/beeui_module/web/static/js/beeui.js").read_bytes()
+    )
+    static_cache_seconds = load_settings(settings_path())["web"]["cache_static"]
+    assert javascript_response.headers["Cache-Control"] == (
+        f"public, max-age={static_cache_seconds}"
+    )
     assert response.text.index(tabler_css) < response.text.index(beeui_css)
     assert response.text.index(tabler_js) < response.text.index(beeui_js)
     assert "http://" not in response.text
@@ -283,6 +294,34 @@ def test_beeui_js_has_generic_live_table_enhancement() -> None:
     assert "beeuiDestroyDatepickers" in javascript
     assert "priority" not in javascript
     assert "case_type" not in javascript
+
+
+def test_beeui_chat_stop_waits_for_server_acceptance_and_bounds_terminal_polling() -> (
+    None
+):
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert "composer.cancel_action_id" in javascript
+    assert "source_message_id: activeSendId" in javascript
+    assert "Stop was not confirmed" in javascript
+    assert "terminalConversationWaits < 5" in javascript
+    assert "The Run is terminal, but its Case summary was not published." in javascript
+
+
+def test_chat_execution_progress_preserves_status_colors_and_visible_wait_boundary() -> (
+    None
+):
+    javascript = Path("src/beeui_module/web/static/js/beeui.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert '["blue", "green", "yellow", "red"]' in javascript
+    assert (
+        'progressValue.classList.add("bg-" + (progress.tone || "blue"))' in javascript
+    )
+    assert "card.isConnected && card.getClientRects().length > 0" in javascript
 
 
 def test_beeui_js_resets_active_short_live_searches_without_sending_short_query() -> (
